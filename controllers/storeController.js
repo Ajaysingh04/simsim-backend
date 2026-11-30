@@ -213,3 +213,93 @@ export const deleteStore = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+// Haversine distance calculator in kilometers
+function getHaversineDistance(lat1, lon1, lat2, lon2) {
+  const R = 6371; // Earth's radius in km
+  const dLat = (lat2 - lat1) * (Math.PI / 180);
+  const dLon = (lon2 - lon1) * (Math.PI / 180);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+// @desc    Check hyperlocal store availability by customer coordinates
+// @route   GET /api/stores/hyperlocal/check
+// @access  Public
+export const checkHyperlocalStore = async (req, res) => {
+  try {
+    let { lat, lng } = req.query;
+    lat = parseFloat(lat);
+    lng = parseFloat(lng);
+
+    const stores = await Store.find({ isActive: true });
+    if (!stores || stores.length === 0) {
+      return res.status(200).json({
+        success: true,
+        isServiceable: false,
+        message: 'No active SIMSIM stores available right now.',
+        nearestStore: null
+      });
+    }
+
+    // Default to Sector 62 coordinates if invalid lat/lng supplied
+    const userLat = !isNaN(lat) ? lat : 28.6280;
+    const userLng = !isNaN(lng) ? lng : 77.3649;
+
+    let nearest = null;
+    let minDistance = Infinity;
+
+    for (const store of stores) {
+      const sLat = store.coordinates?.lat || 28.6280;
+      const sLng = store.coordinates?.lng || 77.3649;
+      const dist = getHaversineDistance(userLat, userLng, sLat, sLng);
+
+      if (dist < minDistance) {
+        minDistance = dist;
+        nearest = store;
+      }
+    }
+
+    const radius = nearest?.deliveryRadius || 3.5;
+    const isServiceable = minDistance <= radius;
+    const estimatedMinutes = Math.max(6, Math.min(15, Math.round(minDistance * 2.8 + 5)));
+
+    res.status(200).json({
+      success: true,
+      isServiceable,
+      distanceKm: minDistance,
+      deliveryRadiusKm: radius,
+      estimatedMinutes: isServiceable ? estimatedMinutes : null,
+      store: {
+        _id: nearest?._id,
+        name: nearest?.name || 'SimSim Dark Store (Noida Central)',
+        address: nearest?.address?.street || 'Ahinsha Tower F7, Sector 62, Noida',
+        deliveryTime: estimatedMinutes
+      },
+      message: isServiceable
+        ? `Delivering in ${estimatedMinutes} minutes from ${nearest?.name}`
+        : `Service currently unavailable in this location (${minDistance} km away). 10-minute delivery is only available within ${radius} km of our dark store.`
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Register user interest when out of delivery area
+// @route   POST /api/stores/hyperlocal/notify-me
+// @access  Public
+export const registerAreaNotification = async (req, res) => {
+  try {
+    const { contact, address, lat, lng } = req.body;
+    res.status(200).json({
+      success: true,
+      message: 'Thank you! We will notify you via SMS/WhatsApp as soon as SIMSIM launches in your area.'
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

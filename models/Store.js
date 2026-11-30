@@ -75,7 +75,12 @@ const storeSchema = new mongoose.Schema({
     close: { type: String, default: '22:00' }
   },
   inventoryManagement: { type: Boolean, default: true },
-  deliveryRadius: { type: Number, default: 5 } // in km for ultra-fast delivery
+  deliveryRadius: { type: Number, default: 3.5 }, // in km for ultra-fast 10-min delivery
+  coordinates: {
+    lat: { type: Number, default: 28.6280 },
+    lng: { type: Number, default: 77.3649 }
+  },
+  isDarkStore: { type: Boolean, default: true }
 }, { timestamps: true });
 
 const Store = mongoose.model('Store', storeSchema);
