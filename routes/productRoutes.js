@@ -22,14 +22,14 @@ router.get('/categories', getCategories);
 router.post(
   '/categories/bulk',
   protect,
-  restrictTo('admin'),
+  restrictTo('admin', 'partner'),
   bulkCreateCategories
 );
 
 router.post(
   '/categories', 
   protect, 
-  restrictTo('admin'), 
+  restrictTo('admin', 'partner'), 
   upload.single('image'), 
   uploadToCloudinary, 
   createCategory
@@ -37,12 +37,12 @@ router.post(
 router.put(
   '/categories/:id', 
   protect, 
-  restrictTo('admin'), 
+  restrictTo('admin', 'partner'), 
   upload.single('image'), 
   uploadToCloudinary, 
   updateCategory
 );
-router.delete('/categories/:id', protect, restrictTo('admin'), deleteCategory);
+router.delete('/categories/:id', protect, restrictTo('admin', 'partner'), deleteCategory);
 
 // Dishes / Products routes
 router.get('/', getProducts);
@@ -51,7 +51,7 @@ router.get('/:id', getProductById);
 router.post(
   '/', 
   protect, 
-  restrictTo('admin'), 
+  restrictTo('admin', 'partner'), 
   upload.single('image'), 
   uploadToCloudinary, 
   createProduct
@@ -60,19 +60,19 @@ router.post(
 router.post(
   '/bulk',
   protect,
-  restrictTo('admin'),
+  restrictTo('admin', 'partner'),
   bulkCreateProducts
 );
 
 router.put(
   '/:id', 
   protect, 
-  restrictTo('admin'), 
+  restrictTo('admin', 'partner'), 
   upload.single('image'), 
   uploadToCloudinary, 
   updateProduct
 );
 
-router.delete('/:id', protect, restrictTo('admin'), deleteProduct);
+router.delete('/:id', protect, restrictTo('admin', 'partner'), deleteProduct);
 
 export default router;

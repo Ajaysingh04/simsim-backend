@@ -22,6 +22,12 @@ import {
   updateProfile,
   getPartnerReviews
 } from '../controllers/partnerController.js';
+import {
+  getCategories,
+  createCategory,
+  updateCategory,
+  deleteCategory
+} from '../controllers/productController.js';
 import { updateOrderStatus } from '../controllers/orderController.js';
 
 const router = express.Router();
@@ -38,6 +44,12 @@ router.get('/dashboard', getVendorDashboard);
 // Orders (Direct live order feed for vendor app)
 router.get('/orders', getVendorOrders);
 router.put('/orders/:id/status', updateVendorOrderStatus);
+
+// Categories (Vendor + Admin full access)
+router.get('/categories', getCategories);
+router.post('/categories', createCategory);
+router.put('/categories/:id', updateCategory);
+router.delete('/categories/:id', deleteCategory);
 
 // Products / Menu
 router.get('/products', getMenu);
