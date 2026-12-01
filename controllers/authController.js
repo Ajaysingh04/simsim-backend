@@ -200,6 +200,10 @@ export const login = async (req, res) => {
       return res.status(401).json({ message: 'Invalid email/phone or password' });
     }
 
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Your account has been deactivated by Admin. Please contact support.' });
+    }
+
     if (!user.isVerified) {
       user.isVerified = true;
       await user.save();

@@ -1,11 +1,13 @@
 import express from 'express';
-import { updateProfilePicture, submitKyc, getProfile, updateProfile, getAllUsers, updateKycStatus, updatePassword, toggleWishlist, getWishlist, getUserDetails } from '../controllers/userController.js';
+import { updateProfilePicture, submitKyc, getProfile, updateProfile, getAllUsers, updateKycStatus, updatePassword, toggleWishlist, getWishlist, getUserDetails, saveFcmToken, adminCreateUser, updateUserStatus } from '../controllers/userController.js';
 import { protect, restrictTo } from '../middleware/authMiddleware.js';
 import upload, { uploadToCloudinary, uploadMultipleToCloudinary } from '../middleware/uploadMiddleware.js';
 
 const router = express.Router();
 
 router.get('/', protect, restrictTo('admin'), getAllUsers);
+router.post('/admin-create', protect, restrictTo('admin'), adminCreateUser);
+router.put('/:id/status', protect, restrictTo('admin'), updateUserStatus);
 router.get('/:id/details', protect, restrictTo('admin'), getUserDetails);
 router.put('/:id/kyc', protect, restrictTo('admin'), updateKycStatus);
 
@@ -14,6 +16,7 @@ router.put('/profile/avatar', protect, upload.single('image'), uploadToCloudinar
 router.get('/profile', protect, getProfile);
 router.put('/profile', protect, updateProfile);
 router.put('/profile/password', protect, updatePassword);
+router.put('/fcm-token', protect, saveFcmToken);
 
 router.get('/wishlist', protect, getWishlist);
 router.post('/wishlist/toggle', protect, toggleWishlist);

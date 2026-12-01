@@ -21,6 +21,7 @@ const userSchema = new mongoose.Schema({
   alternatePhone: { type: String },
   role: { type: String, enum: ['user', 'admin', 'delivery', 'partner'], default: 'user' },
   isVerified: { type: Boolean, default: false },
+  isActive: { type: Boolean, default: true },
   otp: {
     code: { type: String },
     expiresAt: { type: Date }
@@ -31,6 +32,7 @@ const userSchema = new mongoose.Schema({
   addresses: [addressSchema],
   wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }],
   refreshToken: { type: String },
+  fcmToken: { type: String },
   searchHistory: [{ type: String }],
   loyalty: {
     coins: { type: Number, default: 0 },

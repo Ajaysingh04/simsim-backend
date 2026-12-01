@@ -98,9 +98,15 @@ export const updateProfile = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const { name, email, phone, alternatePhone, addresses, bankDetails, deliveryDetails } = req.body;
+    const { name, email, phone, alternatePhone, avatar, addresses, bankDetails, deliveryDetails, kyc } = req.body;
 
     user.name = name || user.name;
+    if (avatar !== undefined) {
+      user.avatar = avatar;
+    }
+    if (kyc) {
+      user.kyc = { ...user.kyc, ...kyc };
+    }
     
     // Check if new email is already in use
     if (email && email !== user.email) {
@@ -151,6 +157,22 @@ export const updateProfile = async (req, res) => {
     res.status(200).json(updatedUser);
   } catch (error) {
     res.status(500).json({ message: 'Failed to update profile', error: error.message });
+  }
+};
+
+// @desc    Save Firebase FCM device token for background push notifications
+// @route   PUT /api/users/fcm-token
+// @access  Private
+export const saveFcmToken = async (req, res) => {
+  try {
+    const { fcmToken } = req.body;
+    if (!fcmToken) {
+      return res.status(400).json({ message: 'fcmToken is required' });
+    }
+    await User.findByIdAndUpdate(req.user._id, { fcmToken });
+    res.status(200).json({ message: 'FCM token saved' });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to save FCM token', error: error.message });
   }
 };
 
@@ -286,5 +308,59 @@ export const getUserDetails = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ message: 'Failed to fetch user details', error: error.message });
+  }
+};
+
+// @desc    Admin creates a user, vendor partner, or delivery rider
+// @route   POST /api/users/admin-create
+// @access  Private (Admin)
+export const adminCreateUser = async (req, res) => {
+  try {
+    const { name, email, password, phone, role } = req.body;
+    if (!name || !email || !password) {
+      return res.status(400).json({ message: 'Name, email and password are required' });
+    }
+    const existing = await User.findOne({ email: email.toLowerCase().trim() });
+    if (existing) {
+      return res.status(400).json({ message: 'User with this email already exists' });
+    }
+    const validRole = ['user', 'admin', 'delivery', 'partner'].includes(role) ? role : 'user';
+    const created = await User.create({
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      password,
+      phone: phone || '',
+      role: validRole,
+      isVerified: true,
+      isActive: true
+    });
+    const safeUser = created.toObject();
+    delete safeUser.password;
+    res.status(201).json(safeUser);
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to create user', error: error.message });
+  }
+};
+
+// @desc    Admin toggles user active/inactive state or role
+// @route   PUT /api/users/:id/status
+// @access  Private (Admin)
+export const updateUserStatus = async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    if (typeof req.body.isActive === 'boolean') user.isActive = req.body.isActive;
+    if (typeof req.body.isVerified === 'boolean') user.isVerified = req.body.isVerified;
+    if (req.body.role && ['user', 'admin', 'delivery', 'partner'].includes(req.body.role)) {
+      user.role = req.body.role;
+    }
+    await user.save();
+
+    const safeUser = user.toObject();
+    delete safeUser.password;
+    res.status(200).json(safeUser);
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to update user status', error: error.message });
   }
 };
