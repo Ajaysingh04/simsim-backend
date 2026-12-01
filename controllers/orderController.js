@@ -335,6 +335,8 @@ export const createOrder = async (req, res) => {
         order.paymentDetails.paymentId = razorpayPaymentDetails.razorpay_payment_id || `mock_rzp_${Date.now()}`;
       }
       await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
     }
 
     // Populate the newly created order so frontend gets full item & store info
@@ -405,10 +407,10 @@ export const getOrderById = async (req, res) => {
     }
 
     const order = await Order.findById(req.params.id)
-      .populate('user', 'name email phone')
+      .populate('user', 'name email phone avatar')
       .populate('store', 'name bannerImage description distance deliveryTime')
       .populate('items.product', 'name image isVeg')
-      .populate('deliveryPartner', 'name phone');
+      .populate('deliveryPartner', 'name phone avatar');
 
     if (!order) {
       return res.status(404).json({ message: 'Order not found' });
@@ -432,8 +434,10 @@ export const getMyOrders = async (req, res) => {
   try {
     const query = req.user?._id ? { user: req.user._id } : {};
     const orders = await Order.find(query)
+      .populate('user', 'name email phone avatar')
       .populate('store', 'name bannerImage')
       .populate('items.product', 'name price image')
+      .populate('deliveryPartner', 'name phone avatar')
       .sort({ createdAt: -1 })
       .limit(50);
     res.json(orders);
@@ -449,7 +453,8 @@ export const getAllOrders = async (req, res) => {
   try {
     const orders = await Order.find({})
       .populate('store', 'name bannerImage')
-      .populate('user', 'name email phone')
+      .populate('user', 'name email phone avatar')
+      .populate('deliveryPartner', 'name phone avatar')
       .sort({ createdAt: -1 });
     res.json(orders);
   } catch (error) {
@@ -478,8 +483,8 @@ export const getPartnerOrders = async (req, res) => {
     }
 
     const orders = await Order.find(query)
-      .populate('user', 'name email phone')
-      .populate('deliveryPartner', 'name phone')
+      .populate('user', 'name email phone avatar')
+      .populate('deliveryPartner', 'name phone avatar')
       .populate('items.product', 'name image isVeg')
       .sort({ createdAt: -1 });
       
@@ -519,7 +524,8 @@ export const getAssignedOrders = async (req, res) => {
 
     const orders = await Order.find(query)
       .populate('store', 'name bannerImage coordinates deliveryAddress')
-      .populate('user', 'name phone email')
+      .populate('user', 'name phone email avatar')
+      .populate('deliveryPartner', 'name phone avatar')
       .populate('items.product', 'name price image')
       .sort({ createdAt: -1 })
       .limit(30);
@@ -528,10 +534,11 @@ export const getAssignedOrders = async (req, res) => {
       const obj = o.toObject ? o.toObject() : o;
       return {
         ...obj,
-        orderNumber: obj.orderNumber || `SIM-${(obj._id || '').toString().slice(-4).toUpperCase()}`,
+        orderNumber: obj.orderNumber || `ZEL-${(obj._id || '').toString().slice(-4).toUpperCase()}`,
         totalAmount: obj.totalAmount || obj.billDetails?.grandTotal || 0,
-        customerName: (obj.customerName || obj.user?.name || obj.deliveryAddress?.customerName || 'Ajay Singh').replace(/\s*\(Demo\)/gi, '').replace(/\bDemo\b/gi, '').trim() || 'Ajay Singh',
-        customerPhone: obj.customerPhone || obj.user?.phone || obj.deliveryAddress?.customerPhone || '+91 98765 43210',
+        customerName: (obj.user?.name || obj.customerName || obj.deliveryAddress?.customerName || 'Customer').replace(/\s*\(Demo\)/gi, '').replace(/\bDemo\b/gi, '').trim() || 'Customer',
+        customerPhone: obj.user?.phone || obj.customerPhone || obj.deliveryAddress?.customerPhone || '+91 98765 43210',
+        customerAvatar: obj.user?.avatar || '',
         deliveryAddress: typeof obj.deliveryAddress === 'string'
           ? obj.deliveryAddress
           : (obj.deliveryAddress?.street || obj.deliveryAddress?.address || 'Sector 62, Noida')
@@ -577,6 +584,8 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     // Trigger websocket status dispatch hook
     if (global.io) {
@@ -657,6 +666,8 @@ export const pickupScanOrder = async (req, res) => {
     }
 
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     const riderName = req.user?.name || 'Delivery Partner';
 
@@ -727,6 +738,8 @@ export const rateOrder = async (req, res) => {
     }
 
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     if (global.io) {
       global.io.to(`order_${order._id}`).emit('orderRated', {
@@ -761,6 +774,8 @@ export const updateDeliveryCoordinates = async (req, res) => {
 
     order.deliveryCoordinates = { lat: parseFloat(lat), lng: parseFloat(lng) };
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     // Broadcast GPS location via Socket
     if (global.io) {
@@ -802,6 +817,8 @@ export const cancelOrder = async (req, res) => {
     }
 
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     // Notify others via socket
     if (global.io) {
@@ -851,6 +868,8 @@ export const requestRefund = async (req, res) => {
 
     order.paymentDetails.status = 'refund_requested';
     await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
 
     if (global.io) {
       global.io.to(`order_${order._id}`).emit('orderStatusUpdated', {
@@ -890,6 +909,8 @@ export const verifyPayment = async (req, res) => {
         order.paymentDetails.status = 'completed';
         order.paymentDetails.paymentId = razorpay_payment_id;
         await order.save();
+    await order.populate('deliveryPartner', 'name phone avatar');
+    await order.populate('user', 'name phone email avatar');
         return res.status(200).json({ message: "Payment verified successfully", order });
       } else {
         return res.status(404).json({ message: "Order not found" });
