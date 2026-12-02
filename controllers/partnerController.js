@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Order from '../models/Order.js';
 import Store from '../models/Store.js';
 import Product from '../models/Product.js';
@@ -329,9 +330,11 @@ export const addProduct = async (req, res) => {
     let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock } = req.body;
 
     let categoryName = category || 'General';
-    let categoryObj = await Category.findOne({ name: categoryName });
+    let categoryObj = mongoose.Types.ObjectId.isValid(categoryName)
+      ? await Category.findById(categoryName)
+      : await Category.findOne({ name: categoryName });
     if (!categoryObj) {
-      categoryObj = await Category.create({ name: categoryName, isActive: true });
+      categoryObj = await Category.create({ name: String(categoryName), isActive: true });
     }
 
     const newProduct = await Product.create({
@@ -377,9 +380,11 @@ export const updateProduct = async (req, res) => {
     let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock } = req.body;
 
     if (category) {
-      let categoryObj = await Category.findOne({ name: category });
+      let categoryObj = mongoose.Types.ObjectId.isValid(category)
+        ? await Category.findById(category)
+        : await Category.findOne({ name: category });
       if (!categoryObj) {
-        categoryObj = await Category.create({ name: category, isActive: true });
+        categoryObj = await Category.create({ name: String(category), isActive: true });
       }
       product.category = categoryObj._id;
     }
