@@ -16,7 +16,7 @@ export const getCategories = async (req, res) => {
     if (req.query.all !== 'true') {
       filter.isActive = true;
     }
-    const categories = await Category.find(filter);
+    const categories = await Category.find(filter).lean();
     if (!categories || categories.length === 0) {
       return res.json(MOCK_CATEGORIES);
     }
@@ -198,7 +198,8 @@ export const getProducts = async (req, res) => {
 
     let query = Product.find(filter)
       .populate('store', 'name')
-      .populate('category', 'name');
+      .populate('category', 'name')
+      .lean();
 
     // Add limit support
     if (req.query.limit) {
