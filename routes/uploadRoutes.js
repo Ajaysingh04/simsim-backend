@@ -1,53 +1,14 @@
-import path from 'path';
 import express from 'express';
-import multer from 'multer';
+import upload, { uploadToCloudinary } from '../middleware/uploadMiddleware.js';
 
 const router = express.Router();
 
-const storage = multer.diskStorage({
-  destination(req, file, cb) {
-    cb(null, 'uploads/');
-  },
-  filename(req, file, cb) {
-    cb(
-      null,
-      `${file.fieldname}-${Date.now()}${path.extname(file.originalname)}`
-    );
-  },
-});
-
-function checkFileType(file, cb) {
-  const filetypes = /jpg|jpeg|png|webp/;
-  const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
-  const mimetype = filetypes.test(file.mimetype);
-
-  if (extname && mimetype) {
-    return cb(null, true);
-  } else {
-    cb(new Error('Images only!'));
-  }
-}
-
-const upload = multer({
-  storage,
-  fileFilter: function (req, file, cb) {
-    checkFileType(file, cb);
-  },
-});
-
-router.post('/', upload.single('image'), (req, res) => {
-  if (!req.file) {
+router.post('/', upload.single('image'), uploadToCloudinary, (req, res) => {
+  const url = req.file?.cloudinaryUrl || req.file?.path;
+  if (!url) {
     return res.status(400).json({ message: 'No file uploaded' });
   }
-  // Convert backslashes to forward slashes for URLs on Windows
-  const filePath = req.file.path.replace(/\\/g, '/');
-  
-  // Construct full URL so frontend can load it
-  const protocol = req.protocol;
-  const host = req.get('host');
-  const fullUrl = `${protocol}://${host}/${filePath}`;
-  
-  res.send({ url: fullUrl });
+  res.json({ url, imageUrl: url });
 });
 
 export default router;
