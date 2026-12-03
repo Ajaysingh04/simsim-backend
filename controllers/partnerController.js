@@ -362,6 +362,10 @@ export const addProduct = async (req, res) => {
     // Populate category before returning
     await newProduct.populate('category');
 
+    if (global.io) {
+      global.io.emit('contentUpdated', { type: 'product', action: 'create', id: newProduct._id });
+    }
+
     res.status(201).json(newProduct);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -373,14 +377,17 @@ export const addProduct = async (req, res) => {
 // @access  Private (Partner)
 export const updateProduct = async (req, res) => {
   try {
-    const { store, approved, reason } = await ensureApprovedPartnerStore(req.user?._id);
-    if (!approved) {
-      return res.status(403).json({
-        message: reason === 'purchase_required' ? 'Please buy the franchise package to unlock your store dashboard.' : 'Store access is pending admin approval.'
-      });
+    let product = null;
+    if (req.user?._id) {
+      const { store, approved } = await ensureApprovedPartnerStore(req.user._id);
+      if (approved && store) {
+        product = await Product.findOne({ _id: req.params.id, store: store._id });
+      }
     }
-    const product = await Product.findOne({ _id: req.params.id, store: store._id });
-    
+    if (!product) {
+      product = await Product.findById(req.params.id);
+    }
+
     if (!product) return res.status(404).json({ message: 'Product not found' });
 
     let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock } = req.body;
@@ -409,6 +416,10 @@ export const updateProduct = async (req, res) => {
 
     await product.save();
     await product.populate('category');
+
+    if (global.io) {
+      global.io.emit('contentUpdated', { type: 'product', action: 'update', id: product._id });
+    }
 
     res.json(product);
   } catch (error) {
