@@ -207,7 +207,7 @@ export const getProducts = async (req, res) => {
       if (req.query.maxPrice) filter.price.$lte = Number(req.query.maxPrice);
     }
 
-    let sortObj = { createdAt: -1 };
+    let sortObj = { displayOrder: 1, createdAt: -1 };
     if (req.query.sort === 'price_asc') sortObj = { price: 1 };
     else if (req.query.sort === 'price_desc') sortObj = { price: -1 };
     else if (req.query.sort === 'rating') sortObj = { rating: -1 };

@@ -338,7 +338,7 @@ export const addProduct = async (req, res) => {
     if (!store) {
       return res.status(404).json({ message: 'No store available to add product.' });
     }
-    let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock } = req.body;
+    let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock, displayOrder } = req.body;
 
     let categoryName = category || 'General';
     let categoryObj = mongoose.Types.ObjectId.isValid(categoryName)
@@ -361,6 +361,7 @@ export const addProduct = async (req, res) => {
       isVeg,
       isPopular: isBestseller,
       inStock,
+      displayOrder: displayOrder !== undefined && displayOrder !== '' ? Number(displayOrder) : 9999,
       store: store._id,
     });
 
@@ -395,7 +396,7 @@ export const updateProduct = async (req, res) => {
 
     if (!product) return res.status(404).json({ message: 'Product not found' });
 
-    let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock } = req.body;
+    let { name, description, price, originalPrice, stockQuantity, weight, sku, category, image, isVeg, isBestseller, inStock, displayOrder } = req.body;
 
     if (category) {
       let categoryObj = mongoose.Types.ObjectId.isValid(category)
@@ -418,6 +419,7 @@ export const updateProduct = async (req, res) => {
     if (isVeg !== undefined) product.isVeg = isVeg;
     if (isBestseller !== undefined) product.isPopular = isBestseller;
     if (inStock !== undefined) product.inStock = inStock;
+    if (displayOrder !== undefined && displayOrder !== '') product.displayOrder = Number(displayOrder);
 
     await product.save();
     await product.populate('category');

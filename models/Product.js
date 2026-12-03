@@ -27,7 +27,8 @@ const productSchema = new mongoose.Schema({
   specifications: { type: mongoose.Schema.Types.Mixed, default: {} },
   arModelUrl: { type: String, default: '' },
   isPopular: { type: Boolean, default: false },
-  isVeg: { type: Boolean, default: true }
+  isVeg: { type: Boolean, default: true },
+  displayOrder: { type: Number, default: 9999, index: true }
 }, { timestamps: true });
 
 const Product = mongoose.model('Product', productSchema);
