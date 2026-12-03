@@ -584,3 +584,96 @@ export const demoLogin = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+// @desc    Send 6-digit OTP to mobile number (find or create customer)
+// @route   POST /api/auth/phone-otp/send
+// @access  Public
+export const sendPhoneOtp = async (req, res) => {
+  try {
+    const cleanPhone = normalizePhone(req.body?.phone);
+    if (cleanPhone.length < 10) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit mobile number.' });
+    }
+    const last10 = cleanPhone.slice(-10);
+
+    let user = await User.findOne({ phone: { $in: [cleanPhone, last10] } });
+    if (!user) {
+      user = await User.create({
+        name: req.body?.name?.trim() || `ZELZI User ${last10.slice(-4)}`,
+        email: `${last10}@phone.zelzi.com`,
+        password: `zelzi_otp_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+        phone: last10,
+        role: 'user',
+        isVerified: false
+      });
+    }
+
+    const code = generateOtp();
+    user.otp = {
+      code,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    };
+    await user.save();
+
+    console.log(`[ZELZI PHONE OTP] ${last10} -> ${code}`);
+
+    res.json({
+      message: `OTP sent to +91 ${last10}`,
+      phone: last10,
+      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {})
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Verify mobile OTP and issue JWT access + refresh tokens
+// @route   POST /api/auth/phone-otp/verify
+// @access  Public
+export const verifyPhoneOtp = async (req, res) => {
+  try {
+    const cleanPhone = normalizePhone(req.body?.phone);
+    const otpCode = String(req.body?.otp || '').trim();
+    if (cleanPhone.length < 10 || !otpCode) {
+      return res.status(400).json({ message: 'Phone number and 6-digit OTP are required.' });
+    }
+    const last10 = cleanPhone.slice(-10);
+
+    const user = await User.findOne({ phone: { $in: [cleanPhone, last10] } });
+    if (!user || !user.otp?.code) {
+      return res.status(400).json({ message: 'No active OTP found. Please request a new OTP.' });
+    }
+    if (user.otp.expiresAt && new Date(user.otp.expiresAt) < new Date()) {
+      return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
+    }
+    if (user.otp.code !== otpCode) {
+      return res.status(400).json({ message: 'Invalid OTP code.' });
+    }
+
+    user.isVerified = true;
+    user.otp = undefined;
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
+    user.refreshToken = refreshToken;
+    await user.save();
+
+    sendRefreshTokenCookie(res, refreshToken);
+
+    res.json({
+      message: 'Mobile verified successfully!',
+      token: accessToken,
+      user: {
+        id: user._id,
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        avatar: user.avatar,
+        phone: user.phone,
+        isVerified: true
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};

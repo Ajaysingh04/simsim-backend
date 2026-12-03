@@ -11,7 +11,9 @@ import {
   resetPassword,
   googleSuccess,
   clerkSync,
-  demoLogin
+  demoLogin,
+  sendPhoneOtp,
+  verifyPhoneOtp
 } from '../controllers/authController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
@@ -21,6 +23,8 @@ const router = express.Router();
 router.post('/signup', signup);
 router.post('/otp/verify', verifyOtp);
 router.post('/otp/resend', resendOtp);
+router.post('/phone-otp/send', sendPhoneOtp);
+router.post('/phone-otp/verify', verifyPhoneOtp);
 router.post('/login', login);
 router.post('/demo-login', demoLogin);
 router.post('/refresh', refresh);
