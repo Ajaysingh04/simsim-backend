@@ -192,14 +192,44 @@ export const getProducts = async (req, res) => {
     if (req.query.search) {
       filter.$or = [
         { name: { $regex: req.query.search, $options: 'i' } },
-        { description: { $regex: req.query.search, $options: 'i' } }
+        { description: { $regex: req.query.search, $options: 'i' } },
+        { brand: { $regex: req.query.search, $options: 'i' } }
       ];
     }
+
+    if (req.query.brand) {
+      filter.brand = { $regex: req.query.brand, $options: 'i' };
+    }
+
+    if (req.query.minPrice || req.query.maxPrice) {
+      filter.price = {};
+      if (req.query.minPrice) filter.price.$gte = Number(req.query.minPrice);
+      if (req.query.maxPrice) filter.price.$lte = Number(req.query.maxPrice);
+    }
+
+    let sortObj = { createdAt: -1 };
+    if (req.query.sort === 'price_asc') sortObj = { price: 1 };
+    else if (req.query.sort === 'price_desc') sortObj = { price: -1 };
+    else if (req.query.sort === 'rating') sortObj = { rating: -1 };
 
     let query = Product.find(filter)
       .populate('store', 'name')
       .populate('category', 'name')
+      .sort(sortObj)
       .lean();
+
+    if (req.query.page) {
+      const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limitNum = Math.max(1, parseInt(req.query.limit, 10) || 24);
+      const total = await Product.countDocuments(filter);
+      const products = await query.skip((pageNum - 1) * limitNum).limit(limitNum);
+      return res.json({
+        products,
+        page: pageNum,
+        totalPages: Math.max(1, Math.ceil(total / limitNum)),
+        total
+      });
+    }
 
     // Add limit support
     if (req.query.limit) {

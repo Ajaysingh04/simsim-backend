@@ -33,6 +33,7 @@ const userSchema = new mongoose.Schema({
   wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Product' }],
   refreshToken: { type: String },
   fcmToken: { type: String },
+  walletBalance: { type: Number, default: 0 },
   searchHistory: [{ type: String }],
   loyalty: {
     coins: { type: Number, default: 0 },

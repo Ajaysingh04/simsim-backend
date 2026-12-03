@@ -8,7 +8,14 @@ export const createTicket = async (req, res) => {
       return res.status(400).json({ message: 'All fields are required.' });
     }
 
-    const ticket = new SupportTicket({ name, email, role, subject, message });
+    const ticket = new SupportTicket({
+      user: req.user?._id || undefined,
+      name,
+      email,
+      role,
+      subject,
+      message
+    });
     await ticket.save();
 
     const ticketRef = `RD-${String(ticket._id).slice(-6).toUpperCase()}`;
@@ -250,7 +257,16 @@ export const createTicket = async (req, res) => {
 
 export const getTickets = async (req, res) => {
   try {
-    const tickets = await SupportTicket.find().sort({ createdAt: -1 });
+    const query =
+      req.user?.role === 'admin'
+        ? {}
+        : {
+            $or: [
+              ...(req.user?._id ? [{ user: req.user._id }] : []),
+              ...(req.user?.email ? [{ email: req.user.email }] : [])
+            ]
+          };
+    const tickets = await SupportTicket.find(query).sort({ createdAt: -1 });
     res.status(200).json(tickets);
   } catch (error) {
     res.status(500).json({ message: error.message });

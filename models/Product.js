@@ -5,6 +5,7 @@ const productSchema = new mongoose.Schema({
   description: { type: String },
   price: { type: Number, required: true },
   image: { type: String, required: true },
+  images: [{ type: String }],
   rating: { type: Number, default: 0 },
   category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
   store: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', required: true },
@@ -15,6 +16,15 @@ const productSchema = new mongoose.Schema({
   discount: { type: String },
   sku: { type: String, index: true },
   brand: { type: String, default: '' },
+  variants: [{
+    label: { type: String },
+    price: { type: Number },
+    originalPrice: { type: Number },
+    stockQuantity: { type: Number, default: 50 },
+    inStock: { type: Boolean, default: true }
+  }],
+  ingredients: { type: String, default: '' },
+  specifications: { type: mongoose.Schema.Types.Mixed, default: {} },
   arModelUrl: { type: String, default: '' },
   isPopular: { type: Boolean, default: false },
   isVeg: { type: Boolean, default: true }

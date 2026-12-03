@@ -364,3 +364,74 @@ export const updateUserStatus = async (req, res) => {
     res.status(500).json({ message: 'Failed to update user status', error: error.message });
   }
 };
+
+// @desc    Self-service account deletion (soft-delete & anonymize PII)
+// @route   DELETE /api/users/profile
+// @access  Private
+export const deleteMyAccount = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    user.isActive = false;
+    user.name = 'Deleted User';
+    user.email = `deleted_${user._id}_${Date.now()}@zelzi.deleted`;
+    user.phone = '';
+    user.alternatePhone = '';
+    user.avatar = '';
+    user.addresses = [];
+    user.wishlist = [];
+    user.refreshToken = undefined;
+    user.fcmToken = undefined;
+    await user.save();
+
+    res.status(200).json({ message: 'Account deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to delete account', error: error.message });
+  }
+};
+
+// @desc    Get user's search history
+// @route   GET /api/users/search-history
+// @access  Private
+export const getSearchHistory = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select('searchHistory').lean();
+    res.json(user?.searchHistory || []);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Add a term to user's search history
+// @route   POST /api/users/search-history
+// @access  Private
+export const addSearchHistory = async (req, res) => {
+  try {
+    const term = String(req.body?.term || '').trim();
+    if (!term) return res.status(400).json({ message: 'Search term is required' });
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const filtered = (user.searchHistory || []).filter(
+      (t) => t.toLowerCase() !== term.toLowerCase()
+    );
+    user.searchHistory = [term, ...filtered].slice(0, 12);
+    await user.save();
+    res.json(user.searchHistory);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Clear user's search history
+// @route   DELETE /api/users/search-history
+// @access  Private
+export const clearSearchHistory = async (req, res) => {
+  try {
+    await User.findByIdAndUpdate(req.user._id, { $set: { searchHistory: [] } });
+    res.json([]);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};

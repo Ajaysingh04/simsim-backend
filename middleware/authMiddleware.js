@@ -9,8 +9,14 @@ export const protect = async (req, res, next) => {
     token = req.headers.authorization.split(' ')[1];
   }
 
-  // Auto-authenticate mobile app demo/partner/delivery tokens
-  if (token && (token.includes('demo') || token.includes('simsim_') || token === 'simsim_demo_active_partner_jwt')) {
+  // Allow demo tokens ONLY when explicitly enabled in non-production environments
+  const allowDemoTokens =
+    process.env.ALLOW_DEMO_TOKENS === 'true' && process.env.NODE_ENV !== 'production';
+  if (
+    allowDemoTokens &&
+    token &&
+    (token.includes('demo') || token.includes('simsim_') || token === 'simsim_demo_active_partner_jwt')
+  ) {
     const targetRole = token.includes('delivery') ? 'delivery' : (token.includes('admin') ? 'admin' : 'partner');
     let user = await User.findOne({ role: targetRole });
     if (!user) user = await User.findOne({});
@@ -81,8 +87,14 @@ export const optionalProtect = async (req, res, next) => {
     return next();
   }
 
-  // Auto-authenticate mobile app demo/partner/delivery tokens
-  if (token && (token.includes('demo') || token.includes('simsim_') || token === 'simsim_demo_active_partner_jwt')) {
+  // Allow demo tokens ONLY when explicitly enabled in non-production environments
+  const allowDemoTokens =
+    process.env.ALLOW_DEMO_TOKENS === 'true' && process.env.NODE_ENV !== 'production';
+  if (
+    allowDemoTokens &&
+    token &&
+    (token.includes('demo') || token.includes('simsim_') || token === 'simsim_demo_active_partner_jwt')
+  ) {
     const targetRole = token.includes('delivery') ? 'delivery' : (token.includes('admin') ? 'admin' : 'partner');
     let user = await User.findOne({ role: targetRole });
     if (!user) user = await User.findOne({});

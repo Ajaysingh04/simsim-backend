@@ -69,6 +69,9 @@ const orderSchema = new mongoose.Schema({
   pickedUpAt: { type: Date },
   deliveredAt: { type: Date },
   pickupCode: { type: String },
+  deliveryInstructions: { type: String, default: '' },
+  deliverySlot: { type: String, default: 'express_10_min' },
+  cancellationReason: { type: String },
   rating: {
     riderRating: { type: Number, min: 1, max: 5 },
     customerRating: { type: Number, min: 1, max: 5 },

@@ -1,4 +1,5 @@
 import Coupon from '../models/Coupon.js';
+import Order from '../models/Order.js';
 
 // @desc    Validate and calculate coupon discount
 // @route   POST /api/coupons/validate
@@ -29,6 +30,27 @@ export const validateCoupon = async (req, res) => {
     // Usage Limit Check
     if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) {
       return res.status(400).json({ message: 'Coupon usage limit has been reached.' });
+    }
+
+    // Per-user usage restriction
+    if (req.user?._id && coupon.perUserLimit) {
+      const entry = (coupon.usedBy || []).find(
+        (u) => u.user && u.user.toString() === req.user._id.toString()
+      );
+      if (entry && entry.count >= coupon.perUserLimit) {
+        return res.status(400).json({ message: 'You have already used this coupon the maximum number of times.' });
+      }
+    }
+
+    // First-order-only restriction
+    if (coupon.firstOrderOnly && req.user?._id) {
+      const priorOrders = await Order.countDocuments({
+        user: req.user._id,
+        status: { $ne: 'cancelled' }
+      });
+      if (priorOrders > 0) {
+        return res.status(400).json({ message: 'This coupon is valid on your first order only.' });
+      }
     }
 
     // Calculate Discount

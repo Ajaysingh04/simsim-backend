@@ -32,6 +32,9 @@ import pageRoutes from './routes/pageRoutes.js';
 import supportRoutes from './routes/supportRoutes.js';
 import uploadRoutes from './routes/uploadRoutes.js';
 import vendorRoutes from './routes/vendorRoutes.js';
+import cartRoutes from './routes/cartRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import walletRoutes from './routes/walletRoutes.js';
 
 import { errorHandler, notFound } from './middleware/errorMiddleware.js';
 
@@ -113,6 +116,9 @@ app.use('/api/pages', pageRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/vendor', vendorRoutes);
+app.use('/api/cart', cartRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/wallet', walletRoutes);
 
 // Base Route
 app.get('/', (req, res) => {

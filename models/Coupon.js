@@ -9,6 +9,12 @@ const couponSchema = new mongoose.Schema({
   minOrderValue: { type: Number, default: 0 },
   usageLimit: { type: Number }, // Max times this coupon can be used total
   usedCount: { type: Number, default: 0 },
+  perUserLimit: { type: Number, default: 1 },
+  firstOrderOnly: { type: Boolean, default: false },
+  usedBy: [{
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    count: { type: Number, default: 1 }
+  }],
   validFrom: { type: Date, default: Date.now },
   validTo: { type: Date, required: true },
   isActive: { type: Boolean, default: true },

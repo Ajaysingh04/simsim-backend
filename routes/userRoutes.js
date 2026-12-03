@@ -1,5 +1,5 @@
 import express from 'express';
-import { updateProfilePicture, submitKyc, getProfile, updateProfile, getAllUsers, updateKycStatus, updatePassword, toggleWishlist, getWishlist, getUserDetails, saveFcmToken, adminCreateUser, updateUserStatus } from '../controllers/userController.js';
+import { updateProfilePicture, submitKyc, getProfile, updateProfile, deleteMyAccount, getSearchHistory, addSearchHistory, clearSearchHistory, getAllUsers, updateKycStatus, updatePassword, toggleWishlist, getWishlist, getUserDetails, saveFcmToken, adminCreateUser, updateUserStatus } from '../controllers/userController.js';
 import { protect, restrictTo } from '../middleware/authMiddleware.js';
 import upload, { uploadToCloudinary, uploadMultipleToCloudinary } from '../middleware/uploadMiddleware.js';
 
@@ -15,6 +15,10 @@ router.put('/profile/avatar', protect, upload.single('image'), uploadToCloudinar
 
 router.get('/profile', protect, getProfile);
 router.put('/profile', protect, updateProfile);
+router.delete('/profile', protect, deleteMyAccount);
+router.get('/search-history', protect, getSearchHistory);
+router.post('/search-history', protect, addSearchHistory);
+router.delete('/search-history', protect, clearSearchHistory);
 router.put('/profile/password', protect, updatePassword);
 router.put('/fcm-token', protect, saveFcmToken);
 

@@ -4,6 +4,9 @@ import Product from '../models/Product.js';
 import Store from '../models/Store.js';
 import Coupon from '../models/Coupon.js';
 import Settings from '../models/Settings.js';
+import PaymentTransaction from '../models/PaymentTransaction.js';
+import WalletTransaction from '../models/WalletTransaction.js';
+import { notifyCustomer } from './notificationController.js';
 import Stripe from 'stripe';
 import Razorpay from 'razorpay';
 import dotenv from 'dotenv';
@@ -113,11 +116,27 @@ export const createRazorpayIntent = async (req, res) => {
 // @route   POST /api/orders
 // @access  Private (JWT Access)
 export const createOrder = async (req, res) => {
-  let { storeId, items, deliveryAddress, paymentMethod, couponCode, preVerified, razorpayPaymentDetails } = req.body;
+  let { storeId, items, deliveryAddress, paymentMethod, couponCode, preVerified, razorpayPaymentDetails, idempotencyKey, deliveryInstructions, deliverySlot } = req.body;
 
   try {
     if (!items || items.length === 0) {
       return res.status(400).json({ message: 'No items in order' });
+    }
+
+    // Idempotency guard: prevent duplicate orders/payments on double-tap or retry
+    if (idempotencyKey) {
+      const existingTx = await PaymentTransaction.findOne({ idempotencyKey }).populate('order');
+      if (existingTx?.order) {
+        const existingPopulated = await Order.findById(existingTx.order._id)
+          .populate('store', 'name bannerImage distance address owner')
+          .populate('user', 'name email phone')
+          .populate('items.product', 'name image price isVeg');
+        return res.status(200).json({
+          message: 'Order already processed',
+          order: existingPopulated || existingTx.order,
+          duplicatePrevented: true
+        });
+      }
     }
 
     // 1. Resolve actual store from product items if storeId is missing, invalid or fallback
@@ -292,11 +311,13 @@ export const createOrder = async (req, res) => {
         grandTotal
       },
       couponApplied: couponAppliedId,
+      deliveryInstructions: deliveryInstructions || '',
+      deliverySlot: deliverySlot || 'express_10_min',
+      status: normalizedPaymentMethod === 'cod' ? 'placed' : 'pending_payment',
       paymentDetails: {
         method: normalizedPaymentMethod,
-        status: (normalizedPaymentMethod === 'cod' || !preVerified) ? 'pending' : 'paid',
-        gateway: normalizedPaymentMethod === 'cod' ? 'none' : 'razorpay',
-        paymentId: preVerified ? `mock_rzp_${Date.now()}` : undefined
+        status: 'pending',
+        gateway: normalizedPaymentMethod === 'cod' ? 'none' : 'razorpay'
       }
     });
 
@@ -316,28 +337,103 @@ export const createOrder = async (req, res) => {
       }
     }
 
-    // 5. Payment Details Assignment
-    if (preVerified && razorpayPaymentDetails) {
-      if (razorpayPaymentDetails.razorpay_signature && razorpay) {
-        // Real Razorpay signature verification
-        const sign = razorpayPaymentDetails.razorpay_order_id + "|" + razorpayPaymentDetails.razorpay_payment_id;
+    // 5. Server-side Payment Verification (never trust client preVerified without HMAC signature)
+    let isSignatureVerified = false;
+    if (normalizedPaymentMethod === 'wallet') {
+      const walletUser = await User.findById(orderUserId);
+      if (!walletUser || (walletUser.walletBalance || 0) < grandTotal) {
+        await Order.findByIdAndDelete(order._id).catch(() => {});
+        return res.status(400).json({
+          message: `Insufficient ZELZI Wallet balance. Available: ₹${walletUser?.walletBalance || 0}, Required: ₹${grandTotal}`
+        });
+      }
+      walletUser.walletBalance -= grandTotal;
+      await walletUser.save();
+      isSignatureVerified = true;
+      order.status = 'placed';
+      order.paymentDetails.status = 'paid';
+      order.paymentDetails.gateway = 'none';
+      order.paymentDetails.paymentId = `WLT_ORD_${Date.now()}`;
+      await order.save();
+      await WalletTransaction.create({
+        user: walletUser._id,
+        type: 'debit',
+        amount: grandTotal,
+        balanceAfter: walletUser.walletBalance,
+        reason: `Order payment #${String(order._id).slice(-6).toUpperCase()}`,
+        orderId: order._id,
+        paymentId: order.paymentDetails.paymentId
+      }).catch(() => {});
+    } else if (normalizedPaymentMethod !== 'cod' && razorpayPaymentDetails) {
+      const hasRzpSig =
+        razorpayPaymentDetails.razorpay_order_id &&
+        razorpayPaymentDetails.razorpay_payment_id &&
+        razorpayPaymentDetails.razorpay_signature;
+
+      if (hasRzpSig && process.env.RAZORPAY_KEY_SECRET) {
+        const sign = `${razorpayPaymentDetails.razorpay_order_id}|${razorpayPaymentDetails.razorpay_payment_id}`;
         const expectedSign = crypto
-          .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-          .update(sign.toString())
-          .digest("hex");
+          .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+          .update(sign)
+          .digest('hex');
 
         if (razorpayPaymentDetails.razorpay_signature !== expectedSign) {
-          return res.status(400).json({ message: "Invalid payment signature" });
+          await PaymentTransaction.create({
+            order: order._id,
+            user: orderUserId,
+            idempotencyKey: idempotencyKey || undefined,
+            gateway: 'razorpay',
+            method: normalizedPaymentMethod,
+            razorpayOrderId: razorpayPaymentDetails.razorpay_order_id,
+            razorpayPaymentId: razorpayPaymentDetails.razorpay_payment_id,
+            amount: grandTotal,
+            status: 'failed',
+            failureReason: 'Invalid Razorpay signature'
+          }).catch(() => {});
+          return res.status(400).json({ message: 'Invalid payment signature' });
         }
+
+        isSignatureVerified = true;
+        order.status = 'placed';
+        order.paymentDetails.status = 'paid';
         order.paymentDetails.paymentId = razorpayPaymentDetails.razorpay_payment_id;
-      } else {
-        // Mock payment flow
-        order.paymentDetails.paymentId = razorpayPaymentDetails.razorpay_payment_id || `mock_rzp_${Date.now()}`;
+        await order.save();
+      } else if (
+        process.env.ALLOW_DEMO_TOKENS === 'true' &&
+        process.env.NODE_ENV !== 'production' &&
+        preVerified
+      ) {
+        isSignatureVerified = true;
+        order.status = 'placed';
+        order.paymentDetails.status = 'paid';
+        order.paymentDetails.paymentId = razorpayPaymentDetails.razorpay_payment_id || `dev_rzp_${Date.now()}`;
+        await order.save();
       }
-      await order.save();
+    }
+
+    await PaymentTransaction.create({
+      order: order._id,
+      user: orderUserId,
+      idempotencyKey: idempotencyKey || undefined,
+      gateway: normalizedPaymentMethod === 'cod' ? 'cod' : 'razorpay',
+      method: normalizedPaymentMethod,
+      razorpayOrderId: razorpayPaymentDetails?.razorpay_order_id,
+      razorpayPaymentId: order.paymentDetails.paymentId,
+      razorpaySignature: isSignatureVerified ? razorpayPaymentDetails?.razorpay_signature : undefined,
+      amount: grandTotal,
+      status: normalizedPaymentMethod === 'cod' ? 'pending' : (isSignatureVerified ? 'paid' : 'created')
+    }).catch(() => {});
+
     await order.populate('deliveryPartner', 'name phone avatar');
     await order.populate('user', 'name phone email avatar');
-    }
+
+    await notifyCustomer({
+      userId: orderUserId,
+      title: isSignatureVerified ? 'Order & Payment Confirmed' : 'Order Placed',
+      message: `Your ZELZI order #${String(order._id).slice(-6).toUpperCase()} for ₹${grandTotal} has been placed.`,
+      type: 'order',
+      orderId: order._id
+    });
 
     // Populate the newly created order so frontend gets full item & store info
     const populatedOrder = await Order.findById(order._id)
@@ -640,6 +736,28 @@ export const updateOrderStatus = async (req, res) => {
       }
     }
 
+    const custMsgMap = {
+      confirmed: ['Order Accepted', `Store accepted your order #${String(order._id).slice(-6).toUpperCase()}.`],
+      preparing: ['Packing Started', `Your order #${String(order._id).slice(-6).toUpperCase()} is being packed.`],
+      ready: ['Ready for Dispatch', `Your order #${String(order._id).slice(-6).toUpperCase()} is packed and waiting for a rider.`],
+      rider_assigned: ['Rider Assigned', `A delivery partner has been assigned to order #${String(order._id).slice(-6).toUpperCase()}.`],
+      'out-for-delivery': ['Out for Delivery', `Your rider is on the way with order #${String(order._id).slice(-6).toUpperCase()}!`],
+      out_for_delivery: ['Out for Delivery', `Your rider is on the way with order #${String(order._id).slice(-6).toUpperCase()}!`],
+      arrived: ['Rider Arrived', `Your rider has reached your location for order #${String(order._id).slice(-6).toUpperCase()}.`],
+      delivered: ['Order Delivered', `Order #${String(order._id).slice(-6).toUpperCase()} has been delivered. Enjoy!`],
+      cancelled: ['Order Cancelled', `Order #${String(order._id).slice(-6).toUpperCase()} was cancelled.`]
+    };
+    const custPair = custMsgMap[order.status];
+    if (custPair && order.user) {
+      await notifyCustomer({
+        userId: order.user._id || order.user,
+        title: custPair[0],
+        message: custPair[1],
+        type: 'order',
+        orderId: order._id
+      });
+    }
+
     res.json(order);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -805,14 +923,43 @@ export const cancelOrder = async (req, res) => {
       return res.status(403).json({ message: 'Unauthorized access to cancel order' });
     }
 
-    if (['out-for-delivery', 'delivered', 'cancelled'].includes(order.status)) {
+    if (['out-for-delivery', 'out_for_delivery', 'picked_up', 'delivered', 'cancelled'].includes(order.status)) {
       return res.status(400).json({ message: `Cannot cancel order in ${order.status} state` });
     }
 
     order.status = 'cancelled';
+    order.cancellationReason = req.body?.reason || 'Cancelled by customer';
+
+    // Restore product stock on cancellation
+    for (const item of order.items || []) {
+      if (item.product) {
+        await Product.findByIdAndUpdate(item.product, {
+          $inc: { stockQuantity: item.quantity },
+          $set: { inStock: true }
+        }).catch(() => {});
+      }
+    }
     
-    // Automatically trigger refund request if payment was completed
-    if (order.paymentDetails.method !== 'cod' && ['paid', 'completed'].includes(order.paymentDetails.status)) {
+    // Automatically trigger refund to wallet or gateway if payment was completed
+    if (order.paymentDetails.method === 'wallet' && ['paid', 'completed'].includes(order.paymentDetails.status)) {
+      const refundAmt = order.billDetails?.grandTotal || 0;
+      const wUser = await User.findByIdAndUpdate(
+        order.user,
+        { $inc: { walletBalance: refundAmt } },
+        { new: true }
+      );
+      if (wUser) {
+        await WalletTransaction.create({
+          user: wUser._id,
+          type: 'credit',
+          amount: refundAmt,
+          balanceAfter: wUser.walletBalance,
+          reason: `Refund for cancelled order #${String(order._id).slice(-6).toUpperCase()}`,
+          orderId: order._id
+        }).catch(() => {});
+      }
+      order.paymentDetails.status = 'refunded';
+    } else if (order.paymentDetails.method !== 'cod' && ['paid', 'completed'].includes(order.paymentDetails.status)) {
       order.paymentDetails.status = 'refund_requested';
     }
 
@@ -833,6 +980,16 @@ export const cancelOrder = async (req, res) => {
         paymentStatus: order.paymentDetails.status
       });
     }
+
+    await notifyCustomer({
+      userId: order.user?._id || order.user,
+      title: 'Order Cancelled',
+      message: `Your order #${String(order._id).slice(-6).toUpperCase()} was cancelled.${
+        order.paymentDetails?.status === 'refund_requested' ? ' Refund has been initiated.' : ''
+      }`,
+      type: 'order',
+      orderId: order._id
+    });
 
     res.json(order);
   } catch (error) {
@@ -897,6 +1054,9 @@ export const verifyPayment = async (req, res) => {
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature, orderId } = req.body;
 
   try {
+    if (!process.env.RAZORPAY_KEY_SECRET) {
+      return res.status(503).json({ message: 'Razorpay verification is not configured on server.' });
+    }
     const sign = razorpay_order_id + "|" + razorpay_payment_id;
     const expectedSign = crypto
       .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
@@ -906,18 +1066,97 @@ export const verifyPayment = async (req, res) => {
     if (razorpay_signature === expectedSign) {
       const order = await Order.findById(orderId);
       if (order) {
-        order.paymentDetails.status = 'completed';
+        order.paymentDetails.status = 'paid';
         order.paymentDetails.paymentId = razorpay_payment_id;
+        if (order.status === 'pending_payment') order.status = 'placed';
         await order.save();
-    await order.populate('deliveryPartner', 'name phone avatar');
-    await order.populate('user', 'name phone email avatar');
+        await PaymentTransaction.findOneAndUpdate(
+          { order: order._id },
+          {
+            razorpayOrderId: razorpay_order_id,
+            razorpayPaymentId: razorpay_payment_id,
+            razorpaySignature: razorpay_signature,
+            status: 'paid'
+          },
+          { upsert: true, new: true }
+        ).catch(() => {});
+        await order.populate('deliveryPartner', 'name phone avatar');
+        await order.populate('user', 'name phone email avatar');
+        await notifyCustomer({
+          userId: order.user?._id || order.user,
+          title: 'Payment Confirmed',
+          message: `Payment received for order #${String(order._id).slice(-6).toUpperCase()}.`,
+          type: 'order',
+          orderId: order._id
+        });
         return res.status(200).json({ message: "Payment verified successfully", order });
       } else {
         return res.status(404).json({ message: "Order not found" });
       }
     } else {
+      await PaymentTransaction.findOneAndUpdate(
+        { order: orderId },
+        { status: 'failed', failureReason: 'Invalid signature sent' }
+      ).catch(() => {});
       return res.status(400).json({ message: "Invalid signature sent!" });
     }
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Retry payment for a pending/failed order
+// @route   POST /api/orders/:id/retry-payment
+// @access  Private (JWT Access)
+export const retryPayment = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (req.user?.role === 'user' && order.user?.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Unauthorized' });
+    }
+    if (['paid', 'completed'].includes(order.paymentDetails?.status)) {
+      return res.status(400).json({ message: 'Order is already paid' });
+    }
+    const amountPaise = Math.round((order.billDetails?.grandTotal || 0) * 100);
+    if (razorpay) {
+      const rzpOrder = await razorpay.orders.create({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: `retry_${order._id}`
+      });
+      await PaymentTransaction.create({
+        order: order._id,
+        user: order.user,
+        gateway: 'razorpay',
+        method: order.paymentDetails?.method || 'online',
+        razorpayOrderId: rzpOrder.id,
+        amount: order.billDetails?.grandTotal || 0,
+        status: 'created'
+      }).catch(() => {});
+      return res.json({
+        razorpayOrderId: rzpOrder.id,
+        amount: rzpOrder.amount,
+        currency: rzpOrder.currency,
+        key: process.env.RAZORPAY_KEY_ID?.trim()
+      });
+    }
+    return res.status(503).json({ message: 'Payment gateway unavailable for retry' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Get payment transactions for logged-in user
+// @route   GET /api/orders/transactions/my
+// @access  Private (JWT Access)
+export const getMyTransactions = async (req, res) => {
+  try {
+    const txs = await PaymentTransaction.find({ user: req.user._id })
+      .populate('order', 'status billDetails.grandTotal createdAt')
+      .sort({ createdAt: -1 })
+      .limit(50);
+    res.json(txs);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
