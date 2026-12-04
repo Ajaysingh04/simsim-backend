@@ -113,7 +113,12 @@ export const getVendorInventory = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Vendor store not found' });
     }
 
-    const products = await Product.find({ store: store._id }).sort({ stock: 1 });
+    const rawProducts = await Product.find({ store: store._id }).sort({ stockQuantity: 1, stock: 1 });
+    const products = rawProducts.map((p) => {
+      const obj = p.toObject ? p.toObject() : p;
+      const qty = obj.stockQuantity ?? obj.stock ?? 0;
+      return { ...obj, stock: qty, stockQuantity: qty };
+    });
     const lowStock = products.filter(p => (p.stock || 0) <= 10);
     const outOfStock = products.filter(p => (p.stock || 0) <= 0);
 
@@ -151,7 +156,7 @@ export const adjustStock = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Product not found' });
     }
 
-    const previousStock = product.stock || 0;
+    const previousStock = product.stockQuantity ?? product.stock ?? 0;
     const diff = Number(quantity);
     let newStock = previousStock;
 
@@ -164,8 +169,18 @@ export const adjustStock = async (req, res) => {
     }
 
     product.stock = newStock;
+    product.stockQuantity = newStock;
     product.inStock = newStock > 0;
     await product.save();
+
+    if (global.io) {
+      global.io.emit('contentUpdated', { type: 'product', action: 'update', id: product._id });
+      global.io.emit('productStockUpdated', {
+        productId: product._id,
+        stockQuantity: newStock,
+        inStock: newStock > 0
+      });
+    }
 
     const log = await InventoryLog.create({
       store: store._id,
