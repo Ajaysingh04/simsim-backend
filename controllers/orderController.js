@@ -206,12 +206,34 @@ export const createOrder = async (req, res) => {
       const coupon = await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true });
       if (coupon) {
         const now = new Date();
-        if (now >= coupon.validFrom && now <= coupon.validTo && subtotal >= coupon.minOrderValue) {
-          discount = Math.round((subtotal * coupon.discountPercent) / 100);
-          if (coupon.maxDiscount && discount > coupon.maxDiscount) {
-            discount = coupon.maxDiscount;
+        const withinDates = (!coupon.validFrom || now >= coupon.validFrom) && (!coupon.validTo || now <= coupon.validTo);
+        const withinTotalLimit = !coupon.usageLimit || coupon.usedCount < coupon.usageLimit;
+        const userEntry = (coupon.usedBy || []).find((u) => u.user && u.user.toString() === String(orderUserId));
+        const withinUserLimit = !coupon.perUserLimit || !userEntry || userEntry.count < coupon.perUserLimit;
+        let passesFirstOrder = true;
+        if (coupon.firstOrderOnly && orderUserId) {
+          const prior = await Order.countDocuments({ user: orderUserId, status: { $ne: 'cancelled' } });
+          if (prior > 0) passesFirstOrder = false;
+        }
+
+        if (withinDates && withinTotalLimit && withinUserLimit && passesFirstOrder && subtotal >= (coupon.minOrderValue || 0)) {
+          if (coupon.discountType === 'flat') {
+            discount = Math.min(subtotal, Number(coupon.discountValue || 0));
+          } else {
+            const pct = Number(coupon.discountValue || coupon.discountPercent || 0);
+            discount = Math.round((subtotal * pct) / 100);
+            if (coupon.maxDiscount && discount > coupon.maxDiscount) {
+              discount = coupon.maxDiscount;
+            }
           }
           couponAppliedId = coupon._id;
+
+          coupon.usedCount = (coupon.usedCount || 0) + 1;
+          if (orderUserId) {
+            if (userEntry) userEntry.count += 1;
+            else coupon.usedBy.push({ user: orderUserId, count: 1 });
+          }
+          await coupon.save().catch(() => {});
         }
       }
     }

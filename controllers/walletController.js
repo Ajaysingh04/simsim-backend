@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import User from '../models/User.js';
 import WalletTransaction from '../models/WalletTransaction.js';
 
@@ -28,6 +29,18 @@ export const addMoney = async (req, res) => {
     const amount = Number(req.body?.amount || 0);
     if (!Number.isFinite(amount) || amount < 10 || amount > 50000) {
       return res.status(400).json({ message: 'Please enter an amount between ₹10 and ₹50,000.' });
+    }
+
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
+    const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    if (rzpSecret && !rzpSecret.includes('mock') && razorpay_signature) {
+      const sign = `${razorpay_order_id}|${razorpay_payment_id}`;
+      const expected = crypto.createHmac('sha256', rzpSecret).update(sign).digest('hex');
+      if (razorpay_signature !== expected) {
+        return res.status(400).json({ message: 'Invalid payment signature for wallet top-up.' });
+      }
+    } else if (process.env.NODE_ENV === 'production' && rzpSecret && !rzpSecret.includes('mock') && !razorpay_signature) {
+      return res.status(400).json({ message: 'Payment verification signature required.' });
     }
 
     const user = await User.findByIdAndUpdate(

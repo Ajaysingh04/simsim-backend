@@ -48,10 +48,12 @@ export const spinWheel = async (req, res) => {
       if (!checkCoupon) {
         await Coupon.create({
           code: prize.code,
+          discountType: 'percentage',
+          discountValue: prize.val > 0 ? prize.val : 10,
           discountPercent: prize.val > 0 ? prize.val : 10,
           isActive: true,
           minOrderValue: 200,
-          description: `Spin & Win special reward: ${prize.label}`
+          validTo: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
         });
       }
     }

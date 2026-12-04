@@ -238,6 +238,9 @@ export const getProducts = async (req, res) => {
 
     const products = await query;
     if (!products || products.length === 0) {
+      if (req.query.search || req.query.category || req.query.brand) {
+        return res.json([]);
+      }
       return res.json(MOCK_PRODUCTS);
     }
     res.json(products);
