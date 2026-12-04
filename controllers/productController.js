@@ -435,6 +435,10 @@ export const updateProduct = async (req, res) => {
       updates.image = req.fileUrl;
     }
     if (updates.price) updates.price = parseFloat(updates.price);
+    if (updates.stockQuantity !== undefined) {
+      updates.stockQuantity = Math.max(0, parseInt(updates.stockQuantity, 10) || 0);
+      updates.inStock = updates.stockQuantity > 0;
+    }
     if (updates.isVeg !== undefined) updates.isVeg = updates.isVeg === 'true' || updates.isVeg === true;
     if (updates.isPopular !== undefined) updates.isPopular = updates.isPopular === 'true' || updates.isPopular === true;
 
@@ -447,6 +451,11 @@ export const updateProduct = async (req, res) => {
     res.json(updatedProduct);
     if (global.io) {
       global.io.emit('contentUpdated', { type: 'product', action: 'update', id: updatedProduct._id });
+      global.io.emit('productStockUpdated', {
+        productId: updatedProduct._id,
+        stockQuantity: updatedProduct.stockQuantity,
+        inStock: updatedProduct.inStock
+      });
     }
   } catch (error) {
     res.status(400).json({ message: error.message });

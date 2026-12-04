@@ -343,18 +343,37 @@ export const createOrder = async (req, res) => {
       }
     });
 
-    // 4b. Quick Commerce: Decrement Inventory Stock
+    // 4b. Quick Commerce: Decrement Inventory Stock & Emit Real-time Stock Alerts
     for (const item of dbItems) {
       if (item.product) {
         await Product.findByIdAndUpdate(item.product, {
-          $inc: { stockQuantity: -item.quantity }
+          $inc: { stockQuantity: -item.quantity, soldCount: item.quantity }
         });
-        
-        // Check if out of stock
-        const updatedProduct = await Product.findById(item.product);
-        if (updatedProduct && updatedProduct.stockQuantity <= 0) {
-          updatedProduct.inStock = false;
-          await updatedProduct.save();
+
+        const updatedProduct = await Product.findById(item.product).populate('category', 'name');
+        if (updatedProduct) {
+          if (updatedProduct.stockQuantity <= 0) {
+            updatedProduct.stockQuantity = 0;
+            updatedProduct.inStock = false;
+            await updatedProduct.save();
+          }
+          if (global.io) {
+            global.io.emit('productStockUpdated', {
+              productId: updatedProduct._id,
+              stockQuantity: updatedProduct.stockQuantity,
+              inStock: updatedProduct.inStock
+            });
+            if (updatedProduct.stockQuantity <= 0 || !updatedProduct.inStock) {
+              const catName = updatedProduct.category?.name || 'Catalog';
+              global.io.emit('vendorOutOfStockAlert', {
+                productId: updatedProduct._id,
+                productName: updatedProduct.name,
+                categoryName: catName,
+                message: `Your ${catName} item "${updatedProduct.name}" is out of stock!`,
+                createdAt: new Date().toISOString()
+              });
+            }
+          }
         }
       }
     }
