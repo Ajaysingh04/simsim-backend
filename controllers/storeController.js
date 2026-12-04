@@ -267,12 +267,14 @@ export const checkHyperlocalStore = async (req, res) => {
     const radius = nearest?.deliveryRadius || 3.5;
     const isServiceable = minDistance <= radius;
     const estimatedMinutes = Math.max(6, Math.min(15, Math.round(minDistance * 2.8 + 5)));
+    const deliveryFee = minDistance <= 2 ? 0 : minDistance <= 5 ? 20 : 35;
 
     res.status(200).json({
       success: true,
       isServiceable,
       distanceKm: minDistance,
       deliveryRadiusKm: radius,
+      deliveryFee,
       estimatedMinutes: isServiceable ? estimatedMinutes : null,
       store: {
         _id: nearest?._id,
@@ -283,6 +285,38 @@ export const checkHyperlocalStore = async (req, res) => {
       message: isServiceable
         ? `Delivering in ${estimatedMinutes} minutes from ${nearest?.name}`
         : `Service currently unavailable in this location (${minDistance} km away). 10-minute delivery is only available within ${radius} km of our dark store.`
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Update vendor dark store delivery radius & GPS coordinates
+// @route   PUT /api/stores/hyperlocal/zone
+// @access  Private
+export const updateVendorZone = async (req, res) => {
+  try {
+    const { deliveryRadius, lat, lng } = req.body;
+    let store = await Store.findOne({ owner: req.user._id });
+    if (!store) {
+      store = await Store.findOne({ isActive: true });
+    }
+    if (!store) {
+      return res.status(404).json({ success: false, message: 'No active store found' });
+    }
+
+    if (deliveryRadius !== undefined) {
+      store.deliveryRadius = Math.max(1, Math.min(25, Number(deliveryRadius) || 3.5));
+    }
+    if (lat !== undefined && lng !== undefined) {
+      store.coordinates = { lat: Number(lat), lng: Number(lng) };
+    }
+    await store.save();
+
+    res.status(200).json({
+      success: true,
+      deliveryRadius: store.deliveryRadius,
+      coordinates: store.coordinates
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

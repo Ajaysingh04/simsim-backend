@@ -619,6 +619,7 @@ export const getAssignedOrders = async (req, res) => {
   try {
     const userId = req.user?._id;
     const activeStatuses = [
+      'pending_payment',
       'placed',
       'confirmed',
       'preparing',

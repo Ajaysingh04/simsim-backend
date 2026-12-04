@@ -8,7 +8,8 @@ import {
   getPartnerStoreRequests,
   approveStoreRequest,
   checkHyperlocalStore,
-  registerAreaNotification
+  registerAreaNotification,
+  updateVendorZone
 } from '../controllers/storeController.js';
 import { getStoreMenu } from '../controllers/productController.js';
 import { protect, restrictTo } from '../middleware/authMiddleware.js';
@@ -19,6 +20,7 @@ const router = express.Router();
 // Hyperlocal Dark Store Serviceability Check
 router.get('/hyperlocal/check', checkHyperlocalStore);
 router.post('/hyperlocal/notify-me', registerAreaNotification);
+router.put('/hyperlocal/zone', protect, updateVendorZone);
 
 // Public routes
 router.get('/', getStores);
