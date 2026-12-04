@@ -287,7 +287,7 @@ export const createOrder = async (req, res) => {
 
     // 4. Resolve Customer User ID and exact Customer details
     let resolvedCustomerName = req.body.customerName || req.body.user?.name || req.body.deliveryAddress?.customerName || req.user?.name || 'Customer';
-    resolvedCustomerName = resolvedCustomerName.replace(/\s*\(Demo\)/gi, '').replace(/\bDemo\b/gi, '').trim() || 'Ajay Singh';
+    resolvedCustomerName = resolvedCustomerName.replace(/\s*\(Demo\)/gi, '').replace(/\bDemo\b/gi, '').trim() || 'Customer';
     const resolvedCustomerPhone = req.body.customerPhone || req.body.user?.phone || req.body.deliveryAddress?.customerPhone || req.body.deliveryAddress?.phone || req.user?.phone || '+91 98765 43210';
     const resolvedCustomerEmail = req.body.customerEmail || req.body.user?.email || req.user?.email || 'customer@simsim.com';
 
@@ -632,14 +632,15 @@ export const getAssignedOrders = async (req, res) => {
       'out_for_delivery',
       'out-for-delivery'
     ];
+    const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const query = userId
       ? {
           $or: [
-            { deliveryPartner: userId },
-            { status: { $in: activeStatuses } }
+            { deliveryPartner: userId, status: { $in: activeStatuses } },
+            { status: { $in: activeStatuses }, createdAt: { $gte: recentCutoff } }
           ]
         }
-      : { status: { $in: activeStatuses } };
+      : { status: { $in: activeStatuses }, createdAt: { $gte: recentCutoff } };
 
     const orders = await Order.find(query)
       .populate('store', 'name bannerImage coordinates deliveryAddress')
