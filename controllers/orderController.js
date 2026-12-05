@@ -354,6 +354,8 @@ export const createOrder = async (req, res) => {
         if (updatedProduct) {
           if (updatedProduct.stockQuantity <= 0) {
             updatedProduct.stockQuantity = 0;
+          }
+          if (updatedProduct.stockQuantity < 50) {
             updatedProduct.inStock = false;
             await updatedProduct.save();
           }
@@ -363,13 +365,13 @@ export const createOrder = async (req, res) => {
               stockQuantity: updatedProduct.stockQuantity,
               inStock: updatedProduct.inStock
             });
-            if (updatedProduct.stockQuantity <= 0 || !updatedProduct.inStock) {
+            if (updatedProduct.stockQuantity < 50 || !updatedProduct.inStock) {
               const catName = updatedProduct.category?.name || 'Catalog';
               global.io.emit('vendorOutOfStockAlert', {
                 productId: updatedProduct._id,
                 productName: updatedProduct.name,
                 categoryName: catName,
-                message: `Your ${catName} item "${updatedProduct.name}" is out of stock!`,
+                message: `Your ${catName} item "${updatedProduct.name}" is out of stock (${updatedProduct.stockQuantity} pcs left)!`,
                 createdAt: new Date().toISOString()
               });
             }

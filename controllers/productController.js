@@ -437,7 +437,7 @@ export const updateProduct = async (req, res) => {
     if (updates.price) updates.price = parseFloat(updates.price);
     if (updates.stockQuantity !== undefined) {
       updates.stockQuantity = Math.max(0, parseInt(updates.stockQuantity, 10) || 0);
-      updates.inStock = updates.stockQuantity > 0;
+      updates.inStock = updates.stockQuantity >= 50;
     }
     if (updates.isVeg !== undefined) updates.isVeg = updates.isVeg === 'true' || updates.isVeg === true;
     if (updates.isPopular !== undefined) updates.isPopular = updates.isPopular === 'true' || updates.isPopular === true;

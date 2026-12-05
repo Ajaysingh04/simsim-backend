@@ -170,7 +170,7 @@ export const adjustStock = async (req, res) => {
 
     product.stock = newStock;
     product.stockQuantity = newStock;
-    product.inStock = newStock > 0;
+    product.inStock = newStock >= 50;
     await product.save();
 
     if (global.io) {
@@ -178,7 +178,7 @@ export const adjustStock = async (req, res) => {
       global.io.emit('productStockUpdated', {
         productId: product._id,
         stockQuantity: newStock,
-        inStock: newStock > 0
+        inStock: newStock >= 50
       });
     }
 
