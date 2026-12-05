@@ -18,10 +18,15 @@ const getVendorStore = async (userId) => {
   return await Store.findOne({ status: 'approved' }) || await Store.findOne({});
 };
 
+// Resolve the acting vendor id, falling back to the store owner for guest
+// (demo-token) requests so required `vendor` fields never end up undefined.
+const resolveVendorId = (req, store) =>
+  req.user?._id || store?.owner || store?.user || store?.vendor || store?.partner;
+
 // 1. GET /api/vendor/dashboard
 export const getVendorDashboard = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Vendor store not found' });
     }
@@ -108,7 +113,7 @@ export const getVendorDashboard = async (req, res) => {
 // 2. GET /api/vendor/inventory & live adjustment
 export const getVendorInventory = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Vendor store not found' });
     }
@@ -146,7 +151,7 @@ export const getVendorInventory = async (req, res) => {
 export const adjustStock = async (req, res) => {
   try {
     const { productId, changeType, quantity, reason, batchNumber, expiryDate } = req.body;
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Store not found' });
     }
@@ -192,7 +197,7 @@ export const adjustStock = async (req, res) => {
       reason: reason || 'Manual stock adjustment by vendor',
       batchNumber: batchNumber || 'BATCH-' + Date.now().toString().slice(-4),
       expiryDate: expiryDate ? new Date(expiryDate) : null,
-      recordedBy: req.user._id
+      recordedBy: req.user?._id
     });
 
     res.status(200).json({
@@ -208,7 +213,7 @@ export const adjustStock = async (req, res) => {
 // 4. GET /api/vendor/earnings & settlements
 export const getVendorEarnings = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Store not found' });
     }
@@ -225,7 +230,7 @@ export const getVendorEarnings = async (req, res) => {
     if (settlements.length === 0 && grossSales > 0) {
       const initialSettlement = await Settlement.create({
         store: store._id,
-        vendor: req.user._id,
+        vendor: resolveVendorId(req, store),
         settlementId: 'SETTLE-' + Date.now().toString().slice(-6),
         periodStart: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
         periodEnd: new Date(),
@@ -235,7 +240,7 @@ export const getVendorEarnings = async (req, res) => {
         netPayout,
         status: 'PROCESSING',
         bankDetails: {
-          accountHolderName: req.user.name || 'Store Owner',
+          accountHolderName: req.user?.name || 'Store Owner',
           accountNumber: 'XXXX-XXXX-4321',
           ifscCode: 'HDFC0001234',
           bankName: 'HDFC Bank'
@@ -262,7 +267,7 @@ export const getVendorEarnings = async (req, res) => {
 // 5. GET /api/vendor/staff & POST /api/vendor/staff
 export const getVendorStaff = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Store not found' });
     }
@@ -272,7 +277,7 @@ export const getVendorStaff = async (req, res) => {
       staffMembers = await Staff.insertMany([
         {
           store: store._id,
-          vendor: req.user._id,
+          vendor: resolveVendorId(req, store),
           name: 'Sunil Kumar',
           phone: '+91 99887 76655',
           email: 'sunil@simsimvendor.com',
@@ -282,7 +287,7 @@ export const getVendorStaff = async (req, res) => {
         },
         {
           store: store._id,
-          vendor: req.user._id,
+          vendor: resolveVendorId(req, store),
           name: 'Pooja Verma',
           phone: '+91 98112 23344',
           email: 'pooja@simsimvendor.com',
@@ -301,7 +306,7 @@ export const getVendorStaff = async (req, res) => {
 
 export const addVendorStaff = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Store not found' });
     }
@@ -309,7 +314,7 @@ export const addVendorStaff = async (req, res) => {
     const { name, phone, email, role, permissions } = req.body;
     const member = await Staff.create({
       store: store._id,
-      vendor: req.user._id,
+      vendor: resolveVendorId(req, store),
       name,
       phone,
       email,
@@ -327,7 +332,7 @@ export const addVendorStaff = async (req, res) => {
 // 6. GET /api/vendor/reports
 export const getVendorReports = async (req, res) => {
   try {
-    const store = await getVendorStore(req.user._id);
+    const store = await getVendorStore(req.user?._id);
     if (!store) {
       return res.status(404).json({ success: false, message: 'Store not found' });
     }
