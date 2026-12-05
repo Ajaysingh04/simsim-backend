@@ -159,6 +159,14 @@ export const getStoreMenu = async (req, res) => {
   }
 };
 
+// Derive effective inStock from stockQuantity (stock < 50 => out of stock),
+// while still respecting an explicit inStock:false. Keeps legacy data consistent.
+const withEffectiveStock = (list) => (Array.isArray(list) ? list : []).map((p) => {
+  if (p.stockQuantity === undefined || p.stockQuantity === null) return p;
+  const stock = Number(p.stockQuantity) || 0;
+  return { ...p, stockQuantity: stock, inStock: p.inStock !== false && stock >= 50 };
+});
+
 // @desc    Get all products list
 // @route   GET /api/products
 // @access  Public
@@ -180,7 +188,9 @@ export const getProducts = async (req, res) => {
     }
 
     const filter = {};
-    if (req.query.all !== 'true') {
+    // By default include out-of-stock products so the user app can show them
+    // with an "Out of Stock" badge. Pass ?inStock=true to fetch only in-stock.
+    if (req.query.inStock === 'true') {
       filter.inStock = true;
     }
 
@@ -224,7 +234,7 @@ export const getProducts = async (req, res) => {
       const total = await Product.countDocuments(filter);
       const products = await query.skip((pageNum - 1) * limitNum).limit(limitNum);
       return res.json({
-        products,
+        products: withEffectiveStock(products),
         page: pageNum,
         totalPages: Math.max(1, Math.ceil(total / limitNum)),
         total
@@ -243,7 +253,7 @@ export const getProducts = async (req, res) => {
       }
       return res.json(MOCK_PRODUCTS);
     }
-    res.json(products);
+    res.json(withEffectiveStock(products));
   } catch (error) {
     res.json(MOCK_PRODUCTS);
   }
@@ -281,7 +291,7 @@ export const getProductById = async (req, res) => {
       return res.json(fallback);
     }
 
-    res.json(product);
+    res.json(withEffectiveStock([product.toObject()])[0]);
   } catch (error) {
     const fallback = MOCK_PRODUCTS.find(p => p._id === req.params.id || p.id === req.params.id) || MOCK_PRODUCTS[0];
     res.json(fallback);
@@ -296,6 +306,7 @@ export const createProduct = async (req, res) => {
 
   try {
     const image = req.fileUrl || '/assets/dish_default.jpg';
+    const parsedStock = stockQuantity ? parseInt(stockQuantity) : 100;
 
     const product = await Product.create({
       name,
@@ -304,7 +315,8 @@ export const createProduct = async (req, res) => {
       originalPrice: originalPrice ? parseFloat(originalPrice) : undefined,
       weight,
       sku,
-      stockQuantity: stockQuantity ? parseInt(stockQuantity) : 100,
+      stockQuantity: parsedStock,
+      inStock: parsedStock >= 50,
       discount,
       image,
       isVeg: isVeg === 'true' || isVeg === true,
