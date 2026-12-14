@@ -685,7 +685,7 @@ export const getAssignedOrders = async (req, res) => {
     const query = {
       $or: [
         { deliveryPartner: userId, status: { $in: activeStatuses } },
-        { deliveryPartner: null, status: 'ready_for_pickup', createdAt: { $gte: recentCutoff } }
+        { deliveryPartner: null, status: { $in: ['ready_for_pickup', 'rider_assigned'] }, createdAt: { $gte: recentCutoff } }
       ]
     };
 
@@ -725,7 +725,7 @@ export const getAssignedOrders = async (req, res) => {
 // @route   PUT /api/orders/:id/status
 // @access  Private/Admin or Delivery
 export const updateOrderStatus = async (req, res) => {
-  const { status, paymentStatus, deliveryPartnerId, codPaidViaQr, deliveryOtp } = req.body;
+  const { status, paymentStatus, deliveryPartnerId, codPaidViaQr, codCashCollected, deliveryOtp } = req.body;
 
   try {
     const orderQuery = Order.findById(req.params.id);
@@ -738,6 +738,9 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     const role = req.user?.role;
+    const riderAssignment = role === 'delivery'
+      ? await DeliveryAssignment.findOne({ orderId: order._id }).select('assignmentStatus')
+      : null;
     if (!['admin', 'partner', 'delivery'].includes(role)) {
       return res.status(403).json({ message: 'You are not allowed to update order status.' });
     }
@@ -765,7 +768,9 @@ export const updateOrderStatus = async (req, res) => {
       const assignedRiderId = order.deliveryPartner?._id || order.deliveryPartner;
       const isAssignedRider = String(assignedRiderId || '') === String(req.user._id);
       const canClaim = !order.deliveryPartner && status === 'rider_assigned' &&
-        order.status === 'ready_for_pickup' && Boolean(order.pickupCode);
+        ['ready_for_pickup', 'rider_assigned'].includes(order.status) &&
+        Boolean(order.pickupCode) &&
+        ['PENDING', 'ASSIGNMENT_REQUESTED'].includes(riderAssignment?.assignmentStatus);
       if (!isAssignedRider && !canClaim) {
         return res.status(403).json({ message: 'This order is assigned to another delivery partner.' });
       }
@@ -776,6 +781,9 @@ export const updateOrderStatus = async (req, res) => {
       if (status === 'delivered' && (!order.deliveryOtp || String(deliveryOtp || '').trim() !== order.deliveryOtp)) {
         return res.status(400).json({ message: 'A valid customer delivery PIN is required.' });
       }
+      if (status === 'delivered' && order.paymentDetails?.method === 'cod' && !codPaidViaQr && !codCashCollected) {
+        return res.status(400).json({ message: 'Confirm that COD cash was collected before completing delivery.' });
+      }
     }
     if (status) {
       order.status = status;
@@ -784,6 +792,11 @@ export const updateOrderStatus = async (req, res) => {
         order.deliveredAt = new Date();
         if (codPaidViaQr) {
           order.codPaidViaQr = true;
+          order.paymentDetails.status = 'completed';
+        }
+        if (codCashCollected && order.paymentDetails?.method === 'cod') {
+          order.codCashCollected = true;
+          order.codCashCollectedAt = new Date();
           order.paymentDetails.status = 'completed';
         }
       }
@@ -797,14 +810,23 @@ export const updateOrderStatus = async (req, res) => {
     await order.save();
     if (role === 'delivery' && status === 'rider_assigned') {
       await DeliveryAssignment.findOneAndUpdate(
-        { orderId: order._id, assignmentStatus: 'ASSIGNMENT_REQUESTED' },
-        { assignmentStatus: 'ACCEPTED', acceptedAt: new Date() }
+        { orderId: order._id, assignmentStatus: { $in: ['PENDING', 'ASSIGNMENT_REQUESTED'] } },
+        {
+          assignmentStatus: 'ACCEPTED',
+          deliveryPartnerId: req.user._id,
+          acceptedAt: new Date(),
+          assignedAt: new Date()
+        }
       );
     }
     if (role === 'delivery' && status === 'delivered') {
       await DeliveryAssignment.findOneAndUpdate(
         { orderId: order._id },
-        { assignmentStatus: 'DELIVERED', deliveredAt: order.deliveredAt }
+        {
+          assignmentStatus: 'DELIVERED',
+          deliveryPartnerId: req.user._id,
+          deliveredAt: order.deliveredAt
+        }
       );
     }
     await order.populate('deliveryPartner', 'name phone avatar');
@@ -819,7 +841,8 @@ export const updateOrderStatus = async (req, res) => {
         deliveryPartner: order.deliveryPartner,
         pickedUpAt: order.pickedUpAt,
         deliveredAt: order.deliveredAt,
-        codPaidViaQr: order.codPaidViaQr
+        codPaidViaQr: order.codPaidViaQr,
+        codCashCollected: order.codCashCollected
       });
 
       // Emit to admin dashboard
@@ -830,7 +853,8 @@ export const updateOrderStatus = async (req, res) => {
         pickedUpAt: order.pickedUpAt,
         deliveredAt: order.deliveredAt,
         deliveryPartner: order.deliveryPartner,
-        codPaidViaQr: order.codPaidViaQr
+        codPaidViaQr: order.codPaidViaQr,
+        codCashCollected: order.codCashCollected
       });
 
       // Send live notification popup to Admin
@@ -841,6 +865,9 @@ export const updateOrderStatus = async (req, res) => {
       if (order.status === 'confirmed') {
         notifTitle = 'Order Claimed';
         notifMsg = `${riderName} accepted order #${String(order._id).slice(-6)}`;
+      } else if (role === 'delivery' && order.status === 'rider_assigned') {
+        notifTitle = 'Rider Accepted Delivery';
+        notifMsg = `${riderName} accepted delivery #${String(order._id).slice(-6)}`;
       } else if (order.status === 'out-for-delivery') {
         notifTitle = 'Out For Delivery';
         notifMsg = `${riderName} picked up order #${String(order._id).slice(-6)} and is on the way!`;
@@ -864,6 +891,8 @@ export const updateOrderStatus = async (req, res) => {
           orderNumber: order.orderNumber,
           status: order.status,
           totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
+          deliveryFee: order.billDetails?.deliveryFee || 40,
+          payout: order.billDetails?.deliveryFee || 40,
           store: order.store
         });
       }

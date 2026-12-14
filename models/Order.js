@@ -79,6 +79,8 @@ const orderSchema = new mongoose.Schema({
     feedback: { type: String }
   },
   codPaidViaQr: { type: Boolean, default: false },
+  codCashCollected: { type: Boolean, default: false },
+  codCashCollectedAt: { type: Date },
   invoiceReview: {
     status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
     approvedAt: { type: Date },

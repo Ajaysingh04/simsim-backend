@@ -164,6 +164,8 @@ export const requestOrderPickup = async (req, res) => {
         orderNumber: order.orderNumber,
         status: order.status,
         totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
+        deliveryFee: order.billDetails?.deliveryFee || 40,
+        payout: order.billDetails?.deliveryFee || 40,
         store: { _id: store._id, name: store.name, address: store.address }
       };
       global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);

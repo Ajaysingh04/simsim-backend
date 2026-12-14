@@ -22,7 +22,7 @@ const deliveryAssignmentSchema = new mongoose.Schema(
     },
     deliveryPartnerId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: 'DeliveryPartner',
+      ref: 'User',
       default: null,
       index: true
     },

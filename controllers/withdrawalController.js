@@ -130,6 +130,16 @@ export const getMyEarnings = async (req, res) => {
 
     const orders = await Order.find({ deliveryPartner: partnerId, status: 'delivered' })
       .populate('store', 'name');
+
+    const indiaNow = new Date(Date.now() + (5.5 * 60 * 60 * 1000));
+    const indiaDayStart = new Date(Date.UTC(
+      indiaNow.getUTCFullYear(),
+      indiaNow.getUTCMonth(),
+      indiaNow.getUTCDate()
+    ) - (5.5 * 60 * 60 * 1000));
+    const todaysOrders = orders.filter((order) =>
+      order.deliveredAt && new Date(order.deliveredAt) >= indiaDayStart
+    );
       
     let totalEarnings = 0;
     const orderTransactions = orders.map(order => {
@@ -170,6 +180,8 @@ export const getMyEarnings = async (req, res) => {
       totalWithdrawn,
       availableBalance,
       totalDeliveries: orders.length,
+      todayDeliveries: todaysOrders.length,
+      todayEarnings: todaysOrders.reduce((sum, order) => sum + (order.billDetails?.deliveryFee || 40), 0),
       transactions
     });
   } catch (error) {

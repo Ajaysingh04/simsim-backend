@@ -516,6 +516,8 @@ export const updateVendorOrderStatus = async (req, res) => {
           orderNumber: orderData.orderNumber,
           status: order.status,
           totalAmount: orderData.totalAmount,
+          deliveryFee: order.billDetails?.deliveryFee || 40,
+          payout: order.billDetails?.deliveryFee || 40,
           store: orderData.store
         };
         global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);
