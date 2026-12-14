@@ -68,7 +68,8 @@ const orderSchema = new mongoose.Schema({
   },
   pickedUpAt: { type: Date },
   deliveredAt: { type: Date },
-  pickupCode: { type: String },
+  pickupCode: { type: String, select: false },
+  deliveryOtp: { type: String, select: false },
   deliveryInstructions: { type: String, default: '' },
   deliverySlot: { type: String, default: 'express_10_min' },
   cancellationReason: { type: String },
@@ -77,7 +78,14 @@ const orderSchema = new mongoose.Schema({
     customerRating: { type: Number, min: 1, max: 5 },
     feedback: { type: String }
   },
-  codPaidViaQr: { type: Boolean, default: false }
+  codPaidViaQr: { type: Boolean, default: false },
+  invoiceReview: {
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    approvedAt: { type: Date },
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    signature: { type: String, default: '' },
+    rejectionReason: { type: String, default: '' }
+  }
 }, { timestamps: true });
 
 const Order = mongoose.model('Order', orderSchema);

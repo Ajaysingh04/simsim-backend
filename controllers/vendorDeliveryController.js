@@ -1,17 +1,14 @@
 import DeliveryAssignment from '../models/DeliveryAssignment.js';
-import DeliveryPartner from '../models/DeliveryPartner.js';
 import Order from '../models/Order.js';
 import Store from '../models/Store.js';
+import crypto from 'crypto';
 
 // Helper to get vendor's store
 const getVendorStore = async (userId) => {
-  if (userId) {
-    const s = await Store.findOne({
-      $or: [{ owner: userId }, { vendor: userId }, { partner: userId }, { user: userId }]
-    });
-    if (s) return s;
-  }
-  return await Store.findOne({});
+  if (!userId) return null;
+  return Store.findOne({
+    $or: [{ owner: userId }, { vendor: userId }, { partner: userId }, { user: userId }]
+  });
 };
 
 // 1. GET /api/vendor/delivery/overview
@@ -93,7 +90,9 @@ export const getDeliveryAssignments = async (req, res) => {
 // 3. GET /api/vendor/delivery/assignments/:id
 export const getDeliveryAssignmentById = async (req, res) => {
   try {
-    const assignment = await DeliveryAssignment.findById(req.params.id)
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
+    const assignment = await DeliveryAssignment.findOne({ _id: req.params.id, storeId: store._id })
       .populate('orderId')
       .populate('deliveryPartnerId');
 
@@ -118,32 +117,16 @@ export const requestOrderPickup = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Vendor store not found' });
     }
 
-    const order = await Order.findOne({ _id: req.params.id, store: store._id });
+    const order = await Order.findOne({ _id: req.params.id, store: store._id }).select('+pickupCode');
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found for your store' });
     }
 
-    // Generate secure 4-digit Handover OTP
-    const pickupOtp = Math.floor(1000 + Math.random() * 9000).toString();
-
-    // Check or create partner for initial demo/assignment
-    let partner = await DeliveryPartner.findOne({ isOnline: true });
-    if (!partner) {
-      partner = await DeliveryPartner.create({
-        name: 'Rahul Sharma (SimSim Express)',
-        partnerId: 'SIM-DEL-501',
-        phone: '+91 98765 43210',
-        vehicleType: 'EV_CYCLE',
-        vehicleNumber: 'DL 04 EX 8899',
-        rating: 4.9,
-        isOnline: true,
-        currentLocation: {
-          latitude: store.location?.coordinates?.[1] || 28.6139,
-          longitude: store.location?.coordinates?.[0] || 77.2090,
-          heading: 90
-        }
-      });
+    // One server-generated pickup code is shared by the assigned rider and vendor.
+    if (!/^\d{6}$/.test(order.pickupCode || '') || order.pickupCode === '004821') {
+      order.pickupCode = crypto.randomInt(100000, 1000000).toString();
     }
+    const pickupOtp = order.pickupCode;
 
     let assignment = await DeliveryAssignment.findOne({ orderId: order._id });
     if (!assignment) {
@@ -151,18 +134,17 @@ export const requestOrderPickup = async (req, res) => {
         orderId: order._id,
         vendorId: req.user._id,
         storeId: store._id,
-        deliveryPartnerId: partner._id,
-        assignmentStatus: 'ASSIGNED',
-        assignedAt: new Date(),
+        deliveryPartnerId: null,
+        assignmentStatus: 'ASSIGNMENT_REQUESTED',
         pickupOtpVerification: {
           otp: pickupOtp,
           isVerified: false
         }
       });
     } else {
-      assignment.assignmentStatus = 'ASSIGNED';
-      assignment.deliveryPartnerId = partner._id;
-      assignment.assignedAt = new Date();
+      assignment.assignmentStatus = 'ASSIGNMENT_REQUESTED';
+      assignment.deliveryPartnerId = null;
+      assignment.assignedAt = null;
       assignment.pickupOtpVerification = {
         otp: pickupOtp,
         isVerified: false
@@ -175,26 +157,29 @@ export const requestOrderPickup = async (req, res) => {
     order.status = 'ready_for_pickup';
     await order.save();
 
-    // Broadcast real-time Socket.IO event if available
+    // Notify riders only after the order is committed as ready for pickup.
     if (global.io) {
-      global.io.emit(`order_${order._id}_delivery`, {
+      const dispatchNotice = {
+        _id: order._id,
+        orderNumber: order.orderNumber,
+        status: order.status,
+        totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
+        store: { _id: store._id, name: store.name, address: store.address }
+      };
+      global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);
+      global.io.to('delivery_partners').emit('newDeliveryRun', dispatchNotice);
+      global.io.to(`store_${store._id}`).emit(`order_${order._id}_delivery`, {
         assignmentId: assignment._id,
-        status: 'ASSIGNED',
-        partner: {
-          name: partner.name,
-          phone: partner.phone,
-          vehicleNumber: partner.vehicleNumber
-        },
+        status: 'ASSIGNMENT_REQUESTED',
         otp: pickupOtp
       });
     }
 
     res.status(200).json({
       success: true,
-      message: 'Pickup requested. Delivery partner assigned!',
+      message: 'Pickup requested. Nearby riders have been notified.',
       data: {
         assignment,
-        partner,
         pickupOtp
       }
     });
@@ -207,7 +192,9 @@ export const requestOrderPickup = async (req, res) => {
 export const verifyOrderPickup = async (req, res) => {
   try {
     const { otp, notes } = req.body;
-    const assignment = await DeliveryAssignment.findById(req.params.id)
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
+    const assignment = await DeliveryAssignment.findOne({ _id: req.params.id, storeId: store._id })
       .populate('orderId')
       .populate('deliveryPartnerId');
 
@@ -215,10 +202,17 @@ export const verifyOrderPickup = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Delivery assignment not found' });
     }
 
+    if (!assignment.orderId?.pickedUpAt || !['out-for-delivery', 'out_for_delivery'].includes(assignment.orderId.status)) {
+      return res.status(409).json({
+        success: false,
+        message: 'The assigned rider must verify the pickup code in the delivery app first.'
+      });
+    }
+
     if (assignment.pickupOtpVerification.otp !== otp?.toString().trim()) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid Handover OTP! Please enter correct 4-digit code provided by delivery partner.'
+        message: 'Invalid pickup code. Enter the 6-digit code confirmed by the assigned rider.'
       });
     }
 
@@ -239,7 +233,7 @@ export const verifyOrderPickup = async (req, res) => {
     }
 
     if (global.io) {
-      global.io.emit(`order_${assignment.orderId?._id}_status`, {
+      global.io.to(`store_${store._id}`).emit(`order_${assignment.orderId?._id}_status`, {
         status: 'out_for_delivery',
         pickedUpAt: assignment.pickedUpAt
       });
@@ -259,7 +253,9 @@ export const verifyOrderPickup = async (req, res) => {
 export const reportDeliveryIssue = async (req, res) => {
   try {
     const { issueType, description } = req.body;
-    const assignment = await DeliveryAssignment.findById(req.params.id);
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
+    const assignment = await DeliveryAssignment.findOne({ _id: req.params.id, storeId: store._id });
 
     if (!assignment) {
       return res.status(404).json({ success: false, message: 'Assignment not found' });
@@ -277,7 +273,7 @@ export const reportDeliveryIssue = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: 'Issue reported to SimSim support. Central dispatcher alerted.',
+      message: 'Issue reported to ZELZI support. Central dispatcher alerted.',
       data: assignment
     });
   } catch (error) {

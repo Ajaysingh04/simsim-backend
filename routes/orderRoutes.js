@@ -3,6 +3,7 @@ import {
   createOrder,
   createRazorpayIntent,
   getOrderById,
+  getCustomerDeliveryPin,
   getMyOrders,
   getAssignedOrders,
   updateOrderStatus,
@@ -18,7 +19,7 @@ import {
   pickupScanOrder,
   rateOrder
 } from '../controllers/orderController.js';
-import { protect, restrictTo, optionalProtect } from '../middleware/authMiddleware.js';
+import { protect, restrictTo } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
@@ -32,18 +33,19 @@ router.get('/my-orders', protect, getMyOrders);
 
 // Admin & Partner views
 router.get('/admin/all', protect, restrictTo('admin'), getAllOrders);
-router.get('/partner', optionalProtect, getPartnerOrders);
+router.get('/partner', protect, restrictTo('partner'), getPartnerOrders);
 
 // Delivery partner assignments and locations
-router.get('/delivery/assigned', optionalProtect, getAssignedOrders);
-router.put('/delivery/coordinates', optionalProtect, updateDeliveryCoordinates);
+router.get('/delivery/assigned', protect, restrictTo('delivery'), getAssignedOrders);
+router.put('/delivery/coordinates', protect, restrictTo('delivery'), updateDeliveryCoordinates);
 
 // Single order routes
+router.get('/:id/delivery-pin', protect, getCustomerDeliveryPin);
 router.get('/:id', protect, getOrderById);
 router.delete('/:id', protect, restrictTo('admin'), deleteOrder);
 
 // Pickup and Rating Actions
-router.post('/:id/pickup-scan', optionalProtect, pickupScanOrder);
+router.post('/:id/pickup-scan', protect, restrictTo('delivery'), pickupScanOrder);
 router.post('/:id/rate', protect, rateOrder);
 
 // User Order actions
@@ -52,6 +54,6 @@ router.put('/:id/cancel', protect, cancelOrder);
 router.put('/:id/refund', protect, requestRefund);
 
 // Status modifier (used by Admins, Partners & Delivery Partners)
-router.put('/:id/status', optionalProtect, updateOrderStatus);
+router.put('/:id/status', protect, restrictTo('admin', 'partner', 'delivery'), updateOrderStatus);
 
 export default router;

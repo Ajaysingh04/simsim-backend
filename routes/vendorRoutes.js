@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect, restrictTo, optionalProtect } from '../middleware/authMiddleware.js';
+import { protect, restrictTo } from '../middleware/authMiddleware.js';
 import {
   getVendorDashboard,
   getVendorInventory,
@@ -9,7 +9,8 @@ import {
   addVendorStaff,
   getVendorReports,
   getVendorOrders,
-  updateVendorOrderStatus
+  updateVendorOrderStatus,
+  reviewVendorOrderInvoice
 } from '../controllers/vendorDashboardController.js';
 import vendorDeliveryRoutes from './vendorDeliveryRoutes.js';
 import {
@@ -32,11 +33,11 @@ import { updateOrderStatus } from '../controllers/orderController.js';
 
 const router = express.Router();
 
+// Vendor and delivery-management endpoints contain store and customer data.
+router.use(protect, restrictTo('partner'));
+
 // Mount vendor delivery sub-routes
 router.use('/delivery', vendorDeliveryRoutes);
-
-// Use optionalProtect so vendor mobile app requests always resolve cleanly
-router.use(optionalProtect);
 
 // Dashboard
 router.get('/dashboard', getVendorDashboard);
@@ -44,6 +45,7 @@ router.get('/dashboard', getVendorDashboard);
 // Orders (Direct live order feed for vendor app)
 router.get('/orders', getVendorOrders);
 router.put('/orders/:id/status', updateVendorOrderStatus);
+router.put('/orders/:id/invoice-review', reviewVendorOrderInvoice);
 
 // Categories (Vendor + Admin full access)
 router.get('/categories', getCategories);

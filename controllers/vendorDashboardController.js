@@ -5,21 +5,18 @@ import InventoryLog from '../models/InventoryLog.js';
 import Settlement from '../models/Settlement.js';
 import Staff from '../models/Staff.js';
 import Review from '../models/Review.js';
-import User from '../models/User.js';
+import DeliveryAssignment from '../models/DeliveryAssignment.js';
+import crypto from 'crypto';
 
 // Helper to get vendor's store
 const getVendorStore = async (userId) => {
-  if (userId) {
-    const store = await Store.findOne({
-      $or: [{ owner: userId }, { vendor: userId }, { partner: userId }, { user: userId }]
-    });
-    if (store) return store;
-  }
-  return await Store.findOne({ status: 'approved' }) || await Store.findOne({});
+  if (!userId) return null;
+  return Store.findOne({
+    $or: [{ owner: userId }, { vendor: userId }, { partner: userId }, { user: userId }]
+  });
 };
 
-// Resolve the acting vendor id, falling back to the store owner for guest
-// (demo-token) requests so required `vendor` fields never end up undefined.
+// Resolve the acting vendor id, with a store owner fallback for legacy records.
 const resolveVendorId = (req, store) =>
   req.user?._id || store?.owner || store?.user || store?.vendor || store?.partner;
 
@@ -35,6 +32,7 @@ export const getVendorDashboard = async (req, res) => {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
+    const orderFilter = { store: store._id };
     const [
       allOrders,
       todayOrders,
@@ -42,40 +40,54 @@ export const getVendorDashboard = async (req, res) => {
       lowStockProducts,
       reviews
     ] = await Promise.all([
-      Order.find({ store: store._id }),
-      Order.find({ store: store._id, createdAt: { $gte: startOfToday } }),
+      Order.find(orderFilter),
+      Order.find({ ...orderFilter, createdAt: { $gte: startOfToday } }),
       Product.countDocuments({ store: store._id }),
-      Product.countDocuments({ store: store._id, stock: { $lte: 10 } }),
+      Product.countDocuments({ store: store._id, stockQuantity: { $lt: 50 } }),
       Review.find({ store: store._id })
     ]);
 
-    const totalSales = allOrders.reduce((acc, curr) => acc + (curr.totalAmount || 0), 0);
-    const todayRevenue = todayOrders.reduce((acc, curr) => acc + (curr.totalAmount || 0), 0);
+    const getOrderAmt = (o) => Number(o.totalAmount || o.billDetails?.grandTotal || 0);
+    const activeOrders = allOrders.filter(o => !['cancelled', 'declined'].includes(o.status));
+    const activeTodayOrders = todayOrders.filter(o => !['cancelled', 'declined'].includes(o.status));
 
-    const newOrders = allOrders.filter(o => o.status === 'placed' || o.status === 'pending').length;
-    const preparingOrders = allOrders.filter(o => o.status === 'preparing' || o.status === 'confirmed').length;
+    const totalSales = activeOrders.reduce((acc, curr) => acc + getOrderAmt(curr), 0);
+    const todayRevenue = activeTodayOrders.reduce((acc, curr) => acc + getOrderAmt(curr), 0);
+
+    const newOrders = allOrders.filter(o => ['placed', 'pending', 'pending_payment'].includes(o.status)).length;
+    const preparingOrders = allOrders.filter(o => ['preparing', 'confirmed', 'ready', 'ready_for_pickup', 'picked_up'].includes(o.status)).length;
     const completedOrders = allOrders.filter(o => o.status === 'delivered').length;
-    const cancelledOrders = allOrders.filter(o => o.status === 'cancelled').length;
+    const cancelledOrders = allOrders.filter(o => ['cancelled', 'declined'].includes(o.status)).length;
 
     const avgRating = reviews.length > 0 
       ? (reviews.reduce((acc, r) => acc + (r.rating || 5), 0) / reviews.length).toFixed(1) 
       : (store.rating || 4.8);
 
     // Recent 5 orders
-    const recentOrders = await Order.find({ store: store._id })
+    const recentOrders = await Order.find(orderFilter)
       .sort({ createdAt: -1 })
       .limit(5);
 
-    // Sales charts mock/aggregation (last 7 days)
-    const salesChart = [
-      { day: 'Mon', sales: Math.round(todayRevenue * 0.7) },
-      { day: 'Tue', sales: Math.round(todayRevenue * 0.9) },
-      { day: 'Wed', sales: Math.round(todayRevenue * 1.1) },
-      { day: 'Thu', sales: Math.round(todayRevenue * 0.8) },
-      { day: 'Fri', sales: Math.round(todayRevenue * 1.3) },
-      { day: 'Sat', sales: Math.round(todayRevenue * 1.6) },
-      { day: 'Today', sales: Math.round(todayRevenue || 1250) }
-    ];
+    // Real last 6 days + Today + Tomorrow (Est.) aggregation
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const salesChart = [];
+    for (let i = 5; i >= 1; i--) {
+      const dStart = new Date(startOfToday);
+      dStart.setDate(dStart.getDate() - i);
+      const dEnd = new Date(dStart);
+      dEnd.setDate(dEnd.getDate() + 1);
+      const daySales = activeOrders
+        .filter(o => {
+          const t = new Date(o.createdAt).getTime();
+          return t >= dStart.getTime() && t < dEnd.getTime();
+        })
+        .reduce((sum, o) => sum + getOrderAmt(o), 0);
+      salesChart.push({ day: dayNames[dStart.getDay()], sales: Math.round(daySales) });
+    }
+    const avgPast = salesChart.reduce((s, x) => s + x.sales, 0) / Math.max(1, salesChart.filter(x => x.sales > 0).length);
+    const tomorrowEst = Math.round(todayRevenue > 0 ? todayRevenue * 1.15 : (avgPast > 0 ? avgPast * 1.1 : 0));
+    salesChart.push({ day: 'Today', sales: Math.round(todayRevenue), isToday: true });
+    salesChart.push({ day: 'Tomorrow', sales: tomorrowEst, isTomorrow: true });
 
     res.status(200).json({
       success: true,
@@ -368,19 +380,10 @@ export const getVendorReports = async (req, res) => {
 // 7. GET /api/vendor/orders (Direct live order feed for vendor app)
 export const getVendorOrders = async (req, res) => {
   try {
-    let vendorId = req.user?._id;
-    if (!vendorId) {
-      const partnerUser = await User.findOne({ role: 'partner' }) || await User.findOne({ role: 'admin' });
-      vendorId = partnerUser?._id;
-    }
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
 
-    const store = vendorId ? await getVendorStore(vendorId) : null;
-    let query = {};
-    if (store?._id) {
-      query = { $or: [{ store: store._id }, { store: { $exists: true } }, { store: null }] };
-    }
-
-    let orders = await Order.find(query)
+    let orders = await Order.find({ store: store._id }).select('+pickupCode')
       .populate('user', 'name phone email')
       .populate('items.product', 'name image price isVeg weight')
       .sort({ createdAt: -1 })
@@ -426,24 +429,39 @@ export const updateVendorOrderStatus = async (req, res) => {
     const { id } = req.params;
     const { status, reason } = req.body;
 
-    const order = await Order.findById(id);
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
+
+    const order = await Order.findOne({ _id: id, store: store._id });
     if (!order) {
-      return res.status(200).json({
-        success: true,
-        message: `Order status updated to ${status} (mock)`,
-        data: { _id: id, status }
-      });
+      return res.status(404).json({ success: false, message: 'Order not found for your store' });
     }
 
-    order.status = status;
+    if (status === 'picked_up') {
+      const assignment = await DeliveryAssignment.findOne({
+        orderId: order._id,
+        storeId: store._id,
+        'pickupOtpVerification.isVerified': true
+      }).select('_id');
+      if (!assignment) {
+        return res.status(403).json({ success: false, message: 'Verify the rider pickup code before confirming handover.' });
+      }
+    }
+
+    if (!(status === 'picked_up' && ['out-for-delivery', 'out_for_delivery'].includes(order.status))) {
+      order.status = status;
+    }
     if (reason) order.cancellationReason = reason;
     await order.save();
 
     // If ready for pickup, generate DeliveryAssignment with 4-digit Handover OTP
     if (status === 'ready_for_pickup') {
       try {
-        const DeliveryAssignment = (await import('../models/DeliveryAssignment.js')).default;
-        const otp = Math.floor(1000 + Math.random() * 9000).toString();
+        if (!/^\d{6}$/.test(order.pickupCode || '') || order.pickupCode === '004821') {
+          order.pickupCode = crypto.randomInt(100000, 1000000).toString();
+        }
+        await order.save();
+        const otp = order.pickupCode;
         await DeliveryAssignment.findOneAndUpdate(
           { orderId: order._id },
           {
@@ -483,17 +501,26 @@ export const updateVendorOrderStatus = async (req, res) => {
       deliveryAddress: typeof rawObj.deliveryAddress === 'string'
         ? rawObj.deliveryAddress
         : (rawObj.deliveryAddress?.street || rawObj.deliveryAddress?.address || 'Sector 62, Noida'),
-      store: rawObj.store || { name: 'SimSim Dark Store - Sector 62', address: 'Plot 42, Sector 62, Noida', distance: '0.6 km' }
+      store: rawObj.store || { name: 'ZELZI Dark Store - Sector 62', address: 'Plot 42, Sector 62, Noida', distance: '0.6 km' }
     };
 
     if (global.io) {
-      global.io.emit('orderStatusUpdated', { orderId: order._id, status: order.status });
-      global.io.emit(`order_${order._id}_status`, { orderId: order._id, status: order.status });
-      global.io.emit('newOrderAvailable', orderData);
-      global.io.emit('newDeliveryRun', orderData);
-      global.io.emit('newOrderReceived', orderData);
-      global.io.to('delivery_partners').emit('newOrderAvailable', orderData);
-      global.io.emit('adminOrderUpdate', { orderId: order._id, status: order.status });
+      const statusUpdate = { orderId: order._id, status: order.status };
+      global.io.to(`order_${order._id}`).emit('orderStatusUpdated', statusUpdate);
+      global.io.to(`store_${store._id}`).emit('orderStatusUpdated', statusUpdate);
+      global.io.to(`store_${store._id}`).emit(`order_${order._id}_status`, statusUpdate);
+      global.io.to('admin_room').emit('adminOrderUpdate', statusUpdate);
+      if (order.status === 'ready_for_pickup' && !order.deliveryPartner && order.pickupCode) {
+        const dispatchNotice = {
+          _id: order._id,
+          orderNumber: orderData.orderNumber,
+          status: order.status,
+          totalAmount: orderData.totalAmount,
+          store: orderData.store
+        };
+        global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);
+        global.io.to('delivery_partners').emit('newDeliveryRun', dispatchNotice);
+      }
     }
 
     res.status(200).json({
@@ -503,5 +530,57 @@ export const updateVendorOrderStatus = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const reviewVendorOrderInvoice = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const action = String(req.body?.action || '').toLowerCase();
+    const store = await getVendorStore(req.user?._id);
+    if (!store) return res.status(404).json({ success: false, message: 'Vendor store not found' });
+
+    const order = await Order.findOne({ _id: id, store: store._id });
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found for your store' });
+    if (!['approve', 'reject'].includes(action)) {
+      return res.status(400).json({ success: false, message: 'Choose approve or reject for this bill.' });
+    }
+    if (['cancelled', 'rejected'].includes(order.status)) {
+      return res.status(409).json({ success: false, message: 'This order can no longer be reviewed.' });
+    }
+    if (order.invoiceReview?.status !== 'pending') {
+      return res.status(409).json({ success: false, message: 'This bill has already been reviewed.' });
+    }
+
+    if (action === 'approve') {
+      order.invoiceReview = {
+        status: 'approved',
+        approvedAt: new Date(),
+        approvedBy: req.user._id,
+        signature: 'ZELZI'
+      };
+    } else {
+      if (order.status === 'delivered') {
+        return res.status(409).json({ success: false, message: 'A delivered order cannot be rejected.' });
+      }
+      order.invoiceReview = {
+        status: 'rejected',
+        rejectionReason: String(req.body?.reason || 'Bill rejected by vendor').slice(0, 240)
+      };
+      order.status = 'cancelled';
+      order.cancellationReason = order.invoiceReview.rejectionReason;
+      await DeliveryAssignment.updateOne({ orderId: order._id }, { $set: { assignmentStatus: 'CANCELLED' } });
+    }
+    await order.save();
+
+    const update = { orderId: order._id, status: order.status, invoiceReview: order.invoiceReview };
+    if (global.io) {
+      global.io.to(`order_${order._id}`).emit('orderStatusUpdated', update);
+      global.io.to(`store_${store._id}`).emit('orderStatusUpdated', update);
+      global.io.to('delivery_partners').emit('orderStatusUpdated', update);
+    }
+    return res.json({ success: true, message: action === 'approve' ? 'Bill approved and sealed.' : 'Bill rejected and order cancelled.', data: order });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 };

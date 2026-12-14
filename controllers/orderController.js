@@ -4,6 +4,7 @@ import Product from '../models/Product.js';
 import Store from '../models/Store.js';
 import Coupon from '../models/Coupon.js';
 import Settings from '../models/Settings.js';
+import DeliveryAssignment from '../models/DeliveryAssignment.js';
 import PaymentTransaction from '../models/PaymentTransaction.js';
 import WalletTransaction from '../models/WalletTransaction.js';
 import { notifyCustomer } from './notificationController.js';
@@ -72,7 +73,7 @@ export const createRazorpayIntent = async (req, res) => {
       if (store) distance = store.distance || 2;
     }
     const deliveryFee = subtotal >= 500 ? 0 : 40;
-    const codCharge = paymentMethod === 'cod' ? Math.ceil(distance) * 5 : 0;
+    const codCharge = paymentMethod === 'cod' ? 15 : 0;
     const extraDistanceSurcharge = distance > 5 ? Math.ceil(distance - 5) * 4.75 : 0;
     
     // Fetch custom charges from settings
@@ -247,7 +248,7 @@ export const createOrder = async (req, res) => {
     const deliveryFee = subtotal >= 500 ? 0 : 40; // Free delivery above 500
     
     // Calculate COD Charge (5 rupees per km)
-    const codCharge = paymentMethod === 'cod' ? Math.ceil(distance) * 5 : 0;
+    const codCharge = paymentMethod === 'cod' ? 15 : 0;
     const extraDistanceSurcharge = distance > 5 ? Math.ceil(distance - 5) * 4.75 : 0;
     
     // Calculate Custom Charges (incl GST)
@@ -335,6 +336,8 @@ export const createOrder = async (req, res) => {
       couponApplied: couponAppliedId,
       deliveryInstructions: deliveryInstructions || '',
       deliverySlot: deliverySlot || 'express_10_min',
+      pickupCode: crypto.randomInt(100000, 1000000).toString(),
+      deliveryOtp: crypto.randomInt(1000, 10000).toString(),
       status: normalizedPaymentMethod === 'cod' ? 'placed' : 'pending_payment',
       paymentDetails: {
         method: normalizedPaymentMethod,
@@ -367,7 +370,7 @@ export const createOrder = async (req, res) => {
             });
             if (updatedProduct.stockQuantity < 50 || !updatedProduct.inStock) {
               const catName = updatedProduct.category?.name || 'Catalog';
-              global.io.emit('vendorOutOfStockAlert', {
+              global.io.to('admin_room').emit('vendorOutOfStockAlert', {
                 productId: updatedProduct._id,
                 productName: updatedProduct.name,
                 categoryName: catName,
@@ -502,27 +505,15 @@ export const createOrder = async (req, res) => {
     };
 
     if (global.io) {
-      // 1. Broadcast to all active vendor dashboards & stores
-      global.io.emit('newOrderReceived', orderData);
-      global.io.emit('new_order', orderData);
-      global.io.emit('newOrder', orderData);
-
-      // 2. Emit to specific store room & owner
+      // Order details are visible only to the owning store and administrators.
       if (storeId) {
-        global.io.to(`store_${storeId}`).emit('newOrder', orderData);
-        global.io.emit(`newOrderStore_${storeId}`, orderData);
-      }
-      if (populatedOrder?.store?.owner) {
-        global.io.emit(`newOrderPartner_${populatedOrder.store.owner.toString()}`, orderData);
+        const storeRoom = global.io.to(`store_${storeId}`);
+        storeRoom.emit('newOrder', orderData);
+        storeRoom.emit('newOrderReceived', orderData);
+        storeRoom.emit('new_order', orderData);
       }
 
-      // 3. Emit to all active delivery partners
-      global.io.emit('newOrderAvailable', orderData);
-      global.io.emit('newDeliveryRun', orderData);
-      global.io.to('delivery_partners').emit('newOrderAvailable', orderData);
-
-      // 4. Emit to admin dashboard
-      global.io.emit('adminNotification', {
+      global.io.to('admin_room').emit('adminNotification', {
         title: 'New Order Received',
         message: `Order #${(order._id).toString().slice(-6).toUpperCase()} received from ${populatedOrder?.user?.name || 'Customer'}.`,
         date: new Date().toISOString()
@@ -545,7 +536,7 @@ export const getOrderById = async (req, res) => {
       return res.status(404).json({ message: 'Order not found' });
     }
 
-    const order = await Order.findById(req.params.id)
+    const order = await Order.findById(req.params.id).select('+deliveryOtp')
       .populate('user', 'name email phone avatar')
       .populate('store', 'name bannerImage description distance deliveryTime')
       .populate('items.product', 'name image isVeg')
@@ -555,14 +546,51 @@ export const getOrderById = async (req, res) => {
       return res.status(404).json({ message: 'Order not found' });
     }
 
-    // Auth restriction
-    if (req.user && req.user.role === 'user' && order.user && order.user._id && order.user._id.toString() !== req.user._id.toString()) {
-      return res.status(403).json({ message: 'Unauthorized access to order logs' });
+    if (req.user.role === 'user' && String(order.user?._id || order.user) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'You cannot access this order.' });
+    }
+    if (req.user.role === 'delivery' && String(order.deliveryPartner?._id || order.deliveryPartner || '') !== String(req.user._id)) {
+      return res.status(403).json({ message: 'This order is not assigned to you.' });
+    }
+    if (req.user.role === 'partner') {
+      const store = await Store.findOne({
+        $or: [{ owner: req.user._id }, { vendor: req.user._id }, { partner: req.user._id }, { user: req.user._id }]
+      }).select('_id');
+      if (!store || String(order.store?._id || order.store) !== String(store._id)) {
+        return res.status(403).json({ message: 'This order does not belong to your store.' });
+      }
+    }
+    if (!['admin', 'user', 'delivery', 'partner'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'You cannot access this order.' });
     }
 
     res.json(order);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Return the customer delivery PIN for their own order
+// @route   GET /api/orders/:id/delivery-pin
+export const getCustomerDeliveryPin = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+    const order = await Order.findById(req.params.id).select('user status deliveredAt +deliveryOtp');
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (req.user?.role !== 'user' || String(order.user) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Only the customer who placed this order can view its delivery PIN.' });
+    }
+    if (['delivered', 'cancelled'].includes(order.status)) {
+      return res.status(409).json({ message: 'This order is no longer awaiting delivery verification.' });
+    }
+    if (!/^\d{4}$/.test(order.deliveryOtp || '')) {
+      return res.status(404).json({ message: 'Delivery PIN is not available for this order yet.' });
+    }
+    return res.json({ orderId: order._id, status: order.status, deliveryOtp: order.deliveryOtp });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
   }
 };
 
@@ -572,7 +600,7 @@ export const getOrderById = async (req, res) => {
 export const getMyOrders = async (req, res) => {
   try {
     const query = req.user?._id ? { user: req.user._id } : {};
-    const orders = await Order.find(query)
+    const orders = await Order.find(query).select('+deliveryOtp')
       .populate('user', 'name email phone avatar')
       .populate('store', 'name bannerImage')
       .populate('items.product', 'name price image')
@@ -654,17 +682,15 @@ export const getAssignedOrders = async (req, res) => {
       'out-for-delivery'
     ];
     const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const query = userId
-      ? {
-          $or: [
-            { deliveryPartner: userId, status: { $in: activeStatuses } },
-            { status: { $in: activeStatuses }, createdAt: { $gte: recentCutoff } }
-          ]
-        }
-      : { status: { $in: activeStatuses }, createdAt: { $gte: recentCutoff } };
+    const query = {
+      $or: [
+        { deliveryPartner: userId, status: { $in: activeStatuses } },
+        { deliveryPartner: null, status: 'ready_for_pickup', createdAt: { $gte: recentCutoff } }
+      ]
+    };
 
-    const orders = await Order.find(query)
-      .populate('store', 'name bannerImage coordinates deliveryAddress')
+    const orders = await Order.find(query).select('+deliveryOtp +pickupCode')
+      .populate('store', 'name bannerImage coordinates deliveryAddress address')
       .populate('user', 'name phone email avatar')
       .populate('deliveryPartner', 'name phone avatar')
       .populate('items.product', 'name price image')
@@ -673,16 +699,19 @@ export const getAssignedOrders = async (req, res) => {
 
     const normalized = orders.map(o => {
       const obj = o.toObject ? o.toObject() : o;
+      const isAssignedToThisRider = String(obj.deliveryPartner?._id || obj.deliveryPartner || '') === String(userId);
       return {
         ...obj,
+        deliveryOtp: isAssignedToThisRider ? obj.deliveryOtp : undefined,
+        pickupCode: isAssignedToThisRider ? obj.pickupCode : undefined,
+        user: isAssignedToThisRider ? obj.user : undefined,
+        customerName: isAssignedToThisRider ? ((obj.user?.name || obj.customerName || 'Customer').replace(/\s*\(Demo\)/gi, '').trim()) : undefined,
+        customerPhone: isAssignedToThisRider ? (obj.user?.phone || obj.customerPhone) : undefined,
+        deliveryAddress: isAssignedToThisRider ? obj.deliveryAddress : undefined,
         orderNumber: obj.orderNumber || `ZEL-${(obj._id || '').toString().slice(-4).toUpperCase()}`,
         totalAmount: obj.totalAmount || obj.billDetails?.grandTotal || 0,
-        customerName: (obj.user?.name || obj.customerName || obj.deliveryAddress?.customerName || 'Customer').replace(/\s*\(Demo\)/gi, '').replace(/\bDemo\b/gi, '').trim() || 'Customer',
-        customerPhone: obj.user?.phone || obj.customerPhone || obj.deliveryAddress?.customerPhone || '+91 98765 43210',
-        customerAvatar: obj.user?.avatar || '',
-        deliveryAddress: typeof obj.deliveryAddress === 'string'
-          ? obj.deliveryAddress
-          : (obj.deliveryAddress?.street || obj.deliveryAddress?.address || 'Sector 62, Noida')
+        customerAvatar: isAssignedToThisRider ? (obj.user?.avatar || '') : '',
+        store: obj.store ? { _id: obj.store._id, name: obj.store.name, address: obj.store.address || obj.store.deliveryAddress } : undefined
       };
     });
 
@@ -696,17 +725,58 @@ export const getAssignedOrders = async (req, res) => {
 // @route   PUT /api/orders/:id/status
 // @access  Private/Admin or Delivery
 export const updateOrderStatus = async (req, res) => {
-  const { status, paymentStatus, deliveryPartnerId, codPaidViaQr } = req.body;
+  const { status, paymentStatus, deliveryPartnerId, codPaidViaQr, deliveryOtp } = req.body;
 
   try {
-    const order = await Order.findById(req.params.id)
+    const orderQuery = Order.findById(req.params.id);
+    if (req.user?.role === 'delivery') orderQuery.select('+deliveryOtp +pickupCode');
+    const order = await orderQuery
       .populate('store', 'name bannerImage coordinates deliveryAddress')
       .populate('user', 'name phone email');
     if (!order) {
       return res.status(404).json({ message: 'Order not found' });
     }
 
-    const role = req.user?.role || 'admin';
+    const role = req.user?.role;
+    if (!['admin', 'partner', 'delivery'].includes(role)) {
+      return res.status(403).json({ message: 'You are not allowed to update order status.' });
+    }
+
+    if (role === 'partner') {
+      const Store = (await import('../models/Store.js')).default;
+      const store = await Store.findOne({
+        $or: [
+          { owner: req.user._id },
+          { vendor: req.user._id },
+          { partner: req.user._id },
+          { user: req.user._id }
+        ]
+      }).select('_id');
+      if (!store || order.store?._id?.toString() !== store._id.toString()) {
+        return res.status(403).json({ message: 'This order does not belong to your store.' });
+      }
+      const partnerStatuses = ['confirmed', 'preparing', 'ready', 'ready_for_pickup', 'picked_up', 'cancelled'];
+      if (status && !partnerStatuses.includes(status)) {
+        return res.status(403).json({ message: 'Your role cannot set this order status.' });
+      }
+    }
+
+    if (role === 'delivery') {
+      const assignedRiderId = order.deliveryPartner?._id || order.deliveryPartner;
+      const isAssignedRider = String(assignedRiderId || '') === String(req.user._id);
+      const canClaim = !order.deliveryPartner && status === 'rider_assigned' &&
+        order.status === 'ready_for_pickup' && Boolean(order.pickupCode);
+      if (!isAssignedRider && !canClaim) {
+        return res.status(403).json({ message: 'This order is assigned to another delivery partner.' });
+      }
+      const deliveryStatuses = ['rider_assigned', 'delivered'];
+      if (status && !deliveryStatuses.includes(status)) {
+        return res.status(403).json({ message: 'Your role cannot set this order status.' });
+      }
+      if (status === 'delivered' && (!order.deliveryOtp || String(deliveryOtp || '').trim() !== order.deliveryOtp)) {
+        return res.status(400).json({ message: 'A valid customer delivery PIN is required.' });
+      }
+    }
     if (status) {
       order.status = status;
       if (status === 'out-for-delivery' && !order.pickedUpAt) order.pickedUpAt = new Date();
@@ -718,13 +788,25 @@ export const updateOrderStatus = async (req, res) => {
         }
       }
     }
-    if (paymentStatus) order.paymentDetails.status = paymentStatus;
-    if (deliveryPartnerId) order.deliveryPartner = deliveryPartnerId;
+    if (role === 'admin' && paymentStatus) order.paymentDetails.status = paymentStatus;
+    if (role === 'admin' && deliveryPartnerId) order.deliveryPartner = deliveryPartnerId;
     else if (role === 'delivery' && req.user?._id && !order.deliveryPartner) {
       order.deliveryPartner = req.user._id;
     }
 
     await order.save();
+    if (role === 'delivery' && status === 'rider_assigned') {
+      await DeliveryAssignment.findOneAndUpdate(
+        { orderId: order._id, assignmentStatus: 'ASSIGNMENT_REQUESTED' },
+        { assignmentStatus: 'ACCEPTED', acceptedAt: new Date() }
+      );
+    }
+    if (role === 'delivery' && status === 'delivered') {
+      await DeliveryAssignment.findOneAndUpdate(
+        { orderId: order._id },
+        { assignmentStatus: 'DELIVERED', deliveredAt: order.deliveredAt }
+      );
+    }
     await order.populate('deliveryPartner', 'name phone avatar');
     await order.populate('user', 'name phone email avatar');
 
@@ -741,7 +823,7 @@ export const updateOrderStatus = async (req, res) => {
       });
 
       // Emit to admin dashboard
-      global.io.emit('adminOrderUpdate', {
+      global.io.to('admin_room').emit('adminOrderUpdate', {
         orderId: order._id,
         status: order.status,
         paymentStatus: order.paymentDetails.status,
@@ -767,7 +849,7 @@ export const updateOrderStatus = async (req, res) => {
         notifMsg = `${riderName} successfully delivered order #${String(order._id).slice(-6)}`;
       }
 
-      global.io.emit('adminNotification', {
+      global.io.to('admin_room').emit('adminNotification', {
         title: notifTitle,
         message: notifMsg,
         orderId: order._id,
@@ -776,8 +858,14 @@ export const updateOrderStatus = async (req, res) => {
       });
 
       // If it became preparing or ready, let delivery partners know!
-      if (['preparing', 'ready'].includes(order.status) && !order.deliveryPartner) {
-        global.io.to('delivery_partners').emit('newOrderAvailable', order);
+      if (order.status === 'ready_for_pickup' && !order.deliveryPartner && order.pickupCode) {
+        global.io.to('delivery_partners').emit('newOrderAvailable', {
+          _id: order._id,
+          orderNumber: order.orderNumber,
+          status: order.status,
+          totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
+          store: order.store
+        });
       }
     }
 
@@ -814,7 +902,8 @@ export const updateOrderStatus = async (req, res) => {
 // @access  Private/Delivery or Admin or Partner
 export const pickupScanOrder = async (req, res) => {
   try {
-    const order = await Order.findById(req.params.id)
+    const { pickupCode } = req.body || {};
+    const order = await Order.findById(req.params.id).select('+pickupCode')
       .populate('store', 'name bannerImage coordinates deliveryAddress')
       .populate('user', 'name phone email');
 
@@ -822,13 +911,23 @@ export const pickupScanOrder = async (req, res) => {
       return res.status(404).json({ message: 'Order not found' });
     }
 
-    order.pickedUpAt = order.pickedUpAt || new Date();
-    order.status = 'out-for-delivery';
-    if (!order.deliveryPartner && req.user.role === 'delivery') {
-      order.deliveryPartner = req.user._id;
+    if (!order.deliveryPartner || String(order.deliveryPartner) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'This order is assigned to another delivery partner.' });
+    }
+    if (!['rider_assigned', 'ready_for_pickup'].includes(order.status)) {
+      return res.status(409).json({ message: 'This order is not waiting for pickup verification.' });
+    }
+    if (!order.pickupCode || String(pickupCode || '').trim() !== order.pickupCode) {
+      return res.status(400).json({ message: 'Invalid pickup code.' });
     }
 
+    order.pickedUpAt = order.pickedUpAt || new Date();
+    order.status = 'out-for-delivery';
     await order.save();
+    await DeliveryAssignment.findOneAndUpdate(
+      { orderId: order._id },
+      { assignmentStatus: 'PICKUP_VERIFICATION_PENDING', pickedUpAt: order.pickedUpAt }
+    );
     await order.populate('deliveryPartner', 'name phone avatar');
     await order.populate('user', 'name phone email avatar');
 
@@ -848,14 +947,14 @@ export const pickupScanOrder = async (req, res) => {
         deliveryPartner: order.deliveryPartner
       });
 
-      global.io.emit('adminOrderUpdate', {
+      global.io.to('admin_room').emit('adminOrderUpdate', {
         orderId: order._id,
         status: 'out-for-delivery',
         pickedUpAt: order.pickedUpAt,
         deliveryPartner: order.deliveryPartner
       });
 
-      global.io.emit('adminNotification', {
+      global.io.to('admin_room').emit('adminNotification', {
         title: 'Order Picked Up',
         message: `${riderName} picked up order #${String(order._id).slice(-6)} from store`,
         orderId: order._id,
@@ -910,7 +1009,7 @@ export const rateOrder = async (req, res) => {
         rating: order.rating
       });
 
-      global.io.emit('adminOrderUpdate', {
+      global.io.to('admin_room').emit('adminOrderUpdate', {
         orderId: order._id,
         rating: order.rating
       });
@@ -933,6 +1032,9 @@ export const updateDeliveryCoordinates = async (req, res) => {
     const order = await Order.findById(orderId);
     if (!order) {
       return res.status(404).json({ message: 'Order not found' });
+    }
+    if (String(order.deliveryPartner || '') !== String(req.user._id)) {
+      return res.status(403).json({ message: 'This order is not assigned to you.' });
     }
 
     order.deliveryCoordinates = { lat: parseFloat(lat), lng: parseFloat(lng) };
@@ -1019,7 +1121,7 @@ export const cancelOrder = async (req, res) => {
         status: order.status,
         paymentStatus: order.paymentDetails.status
       });
-      global.io.emit('adminOrderUpdate', {
+      global.io.to('admin_room').emit('adminOrderUpdate', {
         orderId: order._id,
         status: order.status,
         paymentStatus: order.paymentDetails.status
@@ -1079,7 +1181,7 @@ export const requestRefund = async (req, res) => {
         status: order.status,
         paymentStatus: order.paymentDetails.status
       });
-      global.io.emit('adminOrderUpdate', {
+      global.io.to('admin_room').emit('adminOrderUpdate', {
         orderId: order._id,
         status: order.status,
         paymentStatus: order.paymentDetails.status
@@ -1220,7 +1322,7 @@ export const deleteOrder = async (req, res) => {
     await order.deleteOne();
 
     if (global.io) {
-      global.io.emit('adminOrderDelete', { orderId: req.params.id });
+      global.io.to('admin_room').emit('adminOrderDelete', { orderId: req.params.id });
     }
 
     res.json({ message: 'Order deleted successfully' });

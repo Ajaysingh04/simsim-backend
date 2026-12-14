@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect, restrictTo, optionalProtect } from '../middleware/authMiddleware.js';
+import { protect, restrictTo } from '../middleware/authMiddleware.js';
 import {
   getDeliveryOverview,
   getDeliveryAssignments,
@@ -12,8 +12,7 @@ import {
 
 const router = express.Router();
 
-// Allow vendor delivery management routes with optionalProtect
-router.use(optionalProtect);
+router.use(protect, restrictTo('partner'));
 
 router.get('/overview', getDeliveryOverview);
 router.get('/assignments', getDeliveryAssignments);

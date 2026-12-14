@@ -1,96 +1,104 @@
+import Order from '../models/Order.js';
+import Store from '../models/Store.js';
+import GroupCart from '../models/GroupCart.js';
+
 const socketHandler = (io) => {
-  io.on('connection', (socket) => {
-    console.log(`Socket Client Connected: ${socket.id}`);
+  io.on('connection', async (socket) => {
+    const user = socket.data.user;
+    if (user) {
+      socket.join(`user_${user._id}`);
+      if (user.role === 'admin') socket.join('admin_room');
+      if (user.role === 'delivery') socket.join('delivery_partners');
+      if (user.role === 'partner') {
+        const store = await Store.findOne({
+          $or: [
+            { owner: user._id }, { vendor: user._id }, { partner: user._id }, { user: user._id }
+          ]
+        }).select('_id');
+        if (store) socket.join(`store_${store._id}`);
+      }
+    }
 
-    // Join Admin room for real-time fleet & store notifications
+    const isOrderParticipant = async (orderId) => {
+      if (!user || !orderId) return false;
+      if (user.role === 'admin') return true;
+      const order = await Order.findById(orderId).select('user store deliveryPartner');
+      if (!order) return false;
+      if (user.role === 'user') return String(order.user) === String(user._id);
+      if (user.role === 'delivery') return String(order.deliveryPartner || '') === String(user._id);
+      if (user.role === 'partner') {
+        const store = await Store.findOne({
+          _id: order.store,
+          $or: [
+            { owner: user._id }, { vendor: user._id }, { partner: user._id }, { user: user._id }
+          ]
+        }).select('_id');
+        return Boolean(store);
+      }
+      return false;
+    };
+
     socket.on('joinAdminRoom', () => {
-      socket.join('admin_room');
-      console.log(`Admin client ${socket.id} joined admin_room`);
+      if (user?.role === 'admin') socket.join('admin_room');
+    });
+    socket.on('leaveAdminRoom', () => socket.leave('admin_room'));
+
+    socket.on('joinOrderRoom', async ({ orderId } = {}) => {
+      if (await isOrderParticipant(orderId)) socket.join(`order_${orderId}`);
+    });
+    socket.on('leaveOrderRoom', ({ orderId } = {}) => {
+      if (orderId) socket.leave(`order_${orderId}`);
     });
 
-    socket.on('leaveAdminRoom', () => {
-      socket.leave('admin_room');
-      console.log(`Admin client ${socket.id} left admin_room`);
+    socket.on('joinGroupRoom', async ({ code } = {}) => {
+      if (!user || typeof code !== 'string') return;
+      const group = await GroupCart.findOne({
+        code: code.toUpperCase(),
+        status: 'active',
+        'members.user': user._id
+      }).select('_id');
+      if (group) socket.join(`group_${code.toUpperCase()}`);
+    });
+    socket.on('leaveGroupRoom', ({ code } = {}) => {
+      if (typeof code === 'string') socket.leave(`group_${code.toUpperCase()}`);
     });
 
-    // Join order-specific tracking room
-    socket.on('joinOrderRoom', ({ orderId }) => {
-      socket.join(`order_${orderId}`);
-      console.log(`Client ${socket.id} joined room: order_${orderId}`);
-    });
-
-    // Leave order room when completed/exited
-    socket.on('leaveOrderRoom', ({ orderId }) => {
-      socket.leave(`order_${orderId}`);
-      console.log(`Client ${socket.id} left room: order_${orderId}`);
-    });
-
-    // Join Group collaborative cart room
-    socket.on('joinGroupRoom', ({ code }) => {
-      socket.join(`group_${code}`);
-      console.log(`Client ${socket.id} joined group room: group_${code}`);
-    });
-
-    // Leave Group room
-    socket.on('leaveGroupRoom', ({ code }) => {
-      socket.leave(`group_${code}`);
-      console.log(`Client ${socket.id} left group room: group_${code}`);
-    });
-
-    // Join Delivery Partners broadcast room
     socket.on('joinDeliveryRoom', () => {
-      socket.join('delivery_partners');
-      console.log(`Client ${socket.id} joined delivery_partners room`);
+      if (user?.role === 'delivery') socket.join('delivery_partners');
     });
+    socket.on('leaveDeliveryRoom', () => socket.leave('delivery_partners'));
 
-    // Leave Delivery Partners broadcast room
-    socket.on('leaveDeliveryRoom', () => {
-      socket.leave('delivery_partners');
-      console.log(`Client ${socket.id} left delivery_partners room`);
-    });
-
-    // Rider Duty Status Toggle (Online / Offline)
-    socket.on('riderDutyChanged', ({ riderId, riderName, isOnline }) => {
-      io.emit('adminNotification', {
+    socket.on('riderDutyChanged', ({ isOnline } = {}) => {
+      if (user?.role !== 'delivery') return;
+      io.to('admin_room').emit('adminNotification', {
         title: isOnline ? 'Rider On Duty' : 'Rider Off Duty',
-        message: `${riderName || 'Rider'} is now ${isOnline ? 'ONLINE and ready for orders' : 'OFFLINE'}.`,
-        riderId,
-        isOnline,
+        message: `${user.name || 'Rider'} is now ${isOnline ? 'ONLINE and ready for orders' : 'OFFLINE'}.`,
+        riderId: String(user._id),
+        isOnline: Boolean(isOnline),
         type: 'info',
         date: new Date()
       });
-      console.log(`Rider ${riderName} duty changed: ${isOnline ? 'Online' : 'Offline'}`);
     });
 
-    // Rider Emergency SOS Alert
-    socket.on('riderEmergencySos', ({ riderId, riderName, location }) => {
-      io.emit('adminNotification', {
-        title: '🚨 EMERGENCY SOS ALERT',
-        message: `Rider ${riderName || 'Unknown'} triggered Emergency SOS! Please check immediately.`,
-        riderId,
+    socket.on('riderEmergencySos', ({ location } = {}) => {
+      if (user?.role !== 'delivery') return;
+      io.to('admin_room').emit('adminNotification', {
+        title: 'Rider Emergency SOS',
+        message: `Rider ${user.name || 'Unknown'} triggered an emergency alert.`,
+        riderId: String(user._id),
         location,
         type: 'danger',
         date: new Date()
       });
-      console.log(`EMERGENCY SOS from rider: ${riderName}`);
     });
 
-    // Listen to delivery partner live tracking coordinates feeds
-    socket.on('sendCoordinates', ({ orderId, lat, lng }) => {
-      // Broadcast live coordinates to everyone in the room (the ordering user client & admin)
-      io.to(`order_${orderId}`).emit('coordinatesUpdated', {
-        orderId,
-        coordinates: { lat, lng }
-      });
-      io.emit('adminRiderCoordinates', {
-        orderId,
-        coordinates: { lat, lng }
-      });
-      console.log(`Order ${orderId} location stream: lat=${lat}, lng=${lng}`);
-    });
-
-    socket.on('disconnect', () => {
-      console.log(`Socket Client Disconnected: ${socket.id}`);
+    socket.on('sendCoordinates', async ({ orderId, lat, lng } = {}) => {
+      if (user?.role !== 'delivery' || !Number.isFinite(lat) || !Number.isFinite(lng) ||
+          lat < -90 || lat > 90 || lng < -180 || lng > 180 ||
+          !(await isOrderParticipant(orderId))) return;
+      const coordinates = { lat, lng };
+      io.to(`order_${orderId}`).emit('coordinatesUpdated', { orderId, coordinates });
+      io.to('admin_room').emit('adminRiderCoordinates', { orderId, coordinates });
     });
   });
 };
