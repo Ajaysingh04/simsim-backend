@@ -204,7 +204,8 @@ export const verifyOrderPickup = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Delivery assignment not found' });
     }
 
-    if (!assignment.orderId?.pickedUpAt || !['out-for-delivery', 'out_for_delivery'].includes(assignment.orderId.status)) {
+    const orderWasDelivered = assignment.orderId?.status === 'delivered';
+    if (!assignment.orderId?.pickedUpAt || (!orderWasDelivered && !['out-for-delivery', 'out_for_delivery'].includes(assignment.orderId.status))) {
       return res.status(409).json({
         success: false,
         message: 'The assigned rider must verify the pickup code in the delivery app first.'
@@ -221,13 +222,13 @@ export const verifyOrderPickup = async (req, res) => {
     assignment.pickupOtpVerification.isVerified = true;
     assignment.pickupOtpVerification.verifiedAt = new Date();
     assignment.pickupOtpVerification.verifiedBy = 'VENDOR';
-    assignment.assignmentStatus = 'PICKED_UP';
-    assignment.pickedUpAt = new Date();
+    if (assignment.assignmentStatus !== 'DELIVERED') assignment.assignmentStatus = 'PICKED_UP';
+    assignment.pickedUpAt = assignment.pickedUpAt || assignment.orderId.pickedUpAt || new Date();
     if (notes) assignment.handoverNotes = notes;
     await assignment.save();
 
-    // Update Order to out_for_delivery
-    if (assignment.orderId) {
+    // A late vendor confirmation must not roll a delivered order backwards.
+    if (assignment.orderId && !orderWasDelivered) {
       await Order.findByIdAndUpdate(assignment.orderId._id, {
         status: 'out_for_delivery',
         deliveryStatus: 'in_transit'
@@ -243,7 +244,9 @@ export const verifyOrderPickup = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: 'Handover verified successfully! Order is now Out For Delivery.',
+      message: orderWasDelivered
+        ? 'Handover verified successfully. The delivered order status was preserved.'
+        : 'Handover verified successfully! Order is now Out For Delivery.',
       data: assignment
     });
   } catch (error) {
