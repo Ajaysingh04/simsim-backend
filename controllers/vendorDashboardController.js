@@ -448,7 +448,7 @@ export const updateVendorOrderStatus = async (req, res) => {
       }
     }
 
-    if (!(status === 'picked_up' && ['out-for-delivery', 'out_for_delivery'].includes(order.status))) {
+    if (!(status === 'picked_up' && ['out-for-delivery', 'out_for_delivery', 'delivered'].includes(order.status))) {
       order.status = status;
     }
     if (reason) order.cancellationReason = reason;
