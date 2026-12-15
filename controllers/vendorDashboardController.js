@@ -7,6 +7,7 @@ import Staff from '../models/Staff.js';
 import Review from '../models/Review.js';
 import DeliveryAssignment from '../models/DeliveryAssignment.js';
 import crypto from 'crypto';
+import { isOrderPaymentSettled } from '../utils/orderEligibility.js';
 
 // Helper to get vendor's store
 const getVendorStore = async (userId) => {
@@ -437,6 +438,10 @@ export const updateVendorOrderStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found for your store' });
     }
 
+    if (['preparing', 'ready', 'ready_for_pickup'].includes(status) && !isOrderPaymentSettled(order.paymentDetails)) {
+      return res.status(409).json({ success: false, message: 'This order is waiting for verified payment and cannot be prepared or dispatched yet.' });
+    }
+
     if (status === 'picked_up') {
       const assignment = await DeliveryAssignment.findOne({
         orderId: order._id,
@@ -518,6 +523,7 @@ export const updateVendorOrderStatus = async (req, res) => {
           totalAmount: orderData.totalAmount,
           deliveryFee: order.billDetails?.deliveryFee || 40,
           payout: order.billDetails?.deliveryFee || 40,
+          paymentDetails: { method: order.paymentDetails?.method, status: order.paymentDetails?.status },
           store: orderData.store
         };
         global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);

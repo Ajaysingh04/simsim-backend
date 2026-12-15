@@ -2,6 +2,7 @@ import DeliveryAssignment from '../models/DeliveryAssignment.js';
 import Order from '../models/Order.js';
 import Store from '../models/Store.js';
 import crypto from 'crypto';
+import { isOrderPaymentSettled } from '../utils/orderEligibility.js';
 
 // Helper to get vendor's store
 const getVendorStore = async (userId) => {
@@ -122,6 +123,10 @@ export const requestOrderPickup = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found for your store' });
     }
 
+    if (!isOrderPaymentSettled(order.paymentDetails)) {
+      return res.status(409).json({ success: false, message: 'This order is waiting for verified payment and cannot be dispatched yet.' });
+    }
+
     // One server-generated pickup code is shared by the assigned rider and vendor.
     if (!/^\d{6}$/.test(order.pickupCode || '') || order.pickupCode === '004821') {
       order.pickupCode = crypto.randomInt(100000, 1000000).toString();
@@ -166,6 +171,7 @@ export const requestOrderPickup = async (req, res) => {
         totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
         deliveryFee: order.billDetails?.deliveryFee || 40,
         payout: order.billDetails?.deliveryFee || 40,
+        paymentDetails: { method: order.paymentDetails?.method, status: order.paymentDetails?.status },
         store: { _id: store._id, name: store.name, address: store.address }
       };
       global.io.to('delivery_partners').emit('newOrderAvailable', dispatchNotice);

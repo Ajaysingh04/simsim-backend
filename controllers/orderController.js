@@ -12,6 +12,7 @@ import Stripe from 'stripe';
 import Razorpay from 'razorpay';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
+import { isOrderPaymentSettled } from '../utils/orderEligibility.js';
 
 dotenv.config();
 
@@ -683,9 +684,19 @@ export const getAssignedOrders = async (req, res) => {
     ];
     const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const query = {
-      $or: [
-        { deliveryPartner: userId, status: { $in: activeStatuses } },
-        { deliveryPartner: null, status: { $in: ['ready_for_pickup', 'rider_assigned'] }, createdAt: { $gte: recentCutoff } }
+      $and: [
+        {
+          $or: [
+            { deliveryPartner: userId, status: { $in: activeStatuses } },
+            { deliveryPartner: null, status: { $in: ['ready_for_pickup', 'rider_assigned'] }, createdAt: { $gte: recentCutoff } }
+          ]
+        },
+        {
+          $or: [
+            { 'paymentDetails.method': 'cod' },
+            { 'paymentDetails.status': { $in: ['paid', 'completed'] } }
+          ]
+        }
       ]
     };
 
@@ -762,9 +773,15 @@ export const updateOrderStatus = async (req, res) => {
       if (status && !partnerStatuses.includes(status)) {
         return res.status(403).json({ message: 'Your role cannot set this order status.' });
       }
+      if (['confirmed', 'preparing', 'ready', 'ready_for_pickup'].includes(status) && !isOrderPaymentSettled(order.paymentDetails)) {
+        return res.status(409).json({ message: 'This order is waiting for verified payment and cannot be prepared or dispatched yet.' });
+      }
     }
 
     if (role === 'delivery') {
+      if (!isOrderPaymentSettled(order.paymentDetails)) {
+        return res.status(409).json({ message: 'This order is waiting for verified payment and cannot be dispatched yet.' });
+      }
       const assignedRiderId = order.deliveryPartner?._id || order.deliveryPartner;
       const isAssignedRider = String(assignedRiderId || '') === String(req.user._id);
       const canClaim = !order.deliveryPartner && status === 'rider_assigned' &&
@@ -893,6 +910,7 @@ export const updateOrderStatus = async (req, res) => {
           totalAmount: order.billDetails?.grandTotal || order.totalAmount || 0,
           deliveryFee: order.billDetails?.deliveryFee || 40,
           payout: order.billDetails?.deliveryFee || 40,
+          paymentDetails: { method: order.paymentDetails?.method, status: order.paymentDetails?.status },
           store: order.store
         });
       }
