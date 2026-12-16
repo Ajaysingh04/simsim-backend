@@ -739,8 +739,13 @@ export const getAssignedOrders = async (req, res) => {
       .sort({ createdAt: -1 })
       .limit(30);
 
+    const assignments = await DeliveryAssignment.find({ orderId: { $in: orders.map((order) => order._id) } })
+      .select('orderId assignmentStatus arrivedAt')
+      .lean();
+    const assignmentByOrderId = new Map(assignments.map((assignment) => [String(assignment.orderId), assignment]));
     const normalized = orders.map(o => {
       const obj = o.toObject ? o.toObject() : o;
+      const assignment = assignmentByOrderId.get(String(obj._id));
       const isAssignedToThisRider = String(obj.deliveryPartner?._id || obj.deliveryPartner || '') === String(userId);
       return {
         ...obj,
@@ -752,6 +757,8 @@ export const getAssignedOrders = async (req, res) => {
         deliveryAddress: isAssignedToThisRider ? obj.deliveryAddress : undefined,
         orderNumber: obj.orderNumber || `ZEL-${(obj._id || '').toString().slice(-4).toUpperCase()}`,
         totalAmount: obj.totalAmount || obj.billDetails?.grandTotal || 0,
+        assignmentStatus: assignment?.assignmentStatus || null,
+        arrivedAt: assignment?.arrivedAt || null,
         customerAvatar: isAssignedToThisRider ? (obj.user?.avatar || '') : '',
         store: obj.store ? {
           _id: obj.store._id,
@@ -988,6 +995,40 @@ export const updateOrderStatus = async (req, res) => {
   }
 };
 
+// @desc    Persist rider arrival at the assigned store before pickup verification
+// @route   POST /api/orders/:id/arrived-at-store
+// @access  Private/Delivery
+export const markRiderArrivedAtStore = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id).select('_id store status deliveryPartner paymentDetails');
+    if (!order) return res.status(404).json({ message: 'Order not found.' });
+    if (String(order.deliveryPartner || '') !== String(req.user?._id || '')) {
+      return res.status(403).json({ message: 'This order is assigned to another delivery partner.' });
+    }
+    if (!isOrderPaymentSettled(order.paymentDetails)) {
+      return res.status(409).json({ message: 'This order is not eligible for pickup.' });
+    }
+    if (!['rider_assigned', 'ready_for_pickup'].includes(order.status)) {
+      return res.status(409).json({ message: 'This order is not waiting at the store for pickup.' });
+    }
+    const assignment = await DeliveryAssignment.findOne({ orderId: order._id, deliveryPartnerId: req.user._id });
+    if (!assignment || !['ACCEPTED', 'ARRIVING', 'ARRIVED'].includes(assignment.assignmentStatus)) {
+      return res.status(409).json({ message: 'Accept the pickup request before marking store arrival.' });
+    }
+    assignment.assignmentStatus = 'ARRIVED';
+    assignment.arrivedAt = assignment.arrivedAt || new Date();
+    await assignment.save();
+    if (global.io) {
+      const update = { orderId: order._id, assignmentStatus: assignment.assignmentStatus, arrivedAt: assignment.arrivedAt };
+      global.io.to('admin_room').emit('adminOrderUpdate', update);
+      global.io.to(`store_${order.store}`).emit(`order_${order._id}_delivery`, update);
+    }
+    return res.json({ message: 'Store arrival recorded. Verify the pickup code with the vendor.', orderId: order._id, assignmentStatus: assignment.assignmentStatus, arrivedAt: assignment.arrivedAt });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 // @desc    Store Pickup QR Scan by Delivery Partner
 // @route   POST /api/orders/:id/pickup-scan
 // @access  Private/Delivery or Admin or Partner
@@ -1008,6 +1049,10 @@ export const pickupScanOrder = async (req, res) => {
     if (!['rider_assigned', 'ready_for_pickup'].includes(order.status)) {
       return res.status(409).json({ message: 'This order is not waiting for pickup verification.' });
     }
+    const assignment = await DeliveryAssignment.findOne({ orderId: order._id, deliveryPartnerId: req.user._id });
+    if (!assignment || assignment.assignmentStatus !== 'ARRIVED' || !assignment.arrivedAt) {
+      return res.status(409).json({ message: 'Record arrival at the store before verifying the pickup code.' });
+    }
     if (!order.pickupCode || String(pickupCode || '').trim() !== order.pickupCode) {
       return res.status(400).json({ message: 'Invalid pickup code.' });
     }
@@ -1015,10 +1060,9 @@ export const pickupScanOrder = async (req, res) => {
     order.pickedUpAt = order.pickedUpAt || new Date();
     order.status = 'out-for-delivery';
     await order.save();
-    await DeliveryAssignment.findOneAndUpdate(
-      { orderId: order._id },
-      { assignmentStatus: 'PICKUP_VERIFICATION_PENDING', pickedUpAt: order.pickedUpAt }
-    );
+    assignment.assignmentStatus = 'PICKUP_VERIFICATION_PENDING';
+    assignment.pickedUpAt = order.pickedUpAt;
+    await assignment.save();
     await order.populate('deliveryPartner', 'name phone avatar');
     await order.populate('user', 'name phone email avatar');
 

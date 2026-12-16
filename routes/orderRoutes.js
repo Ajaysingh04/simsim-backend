@@ -17,6 +17,7 @@ import {
   getPartnerOrders,
   deleteOrder,
   pickupScanOrder,
+  markRiderArrivedAtStore,
   rateOrder
 } from '../controllers/orderController.js';
 import { protect, restrictTo } from '../middleware/authMiddleware.js';
@@ -38,6 +39,7 @@ router.get('/partner', protect, restrictTo('partner'), getPartnerOrders);
 // Delivery partner assignments and locations
 router.get('/delivery/assigned', protect, restrictTo('delivery'), getAssignedOrders);
 router.put('/delivery/coordinates', protect, restrictTo('delivery'), updateDeliveryCoordinates);
+router.post('/:id/arrived-at-store', protect, restrictTo('delivery'), markRiderArrivedAtStore);
 
 // Single order routes
 router.get('/:id/delivery-pin', protect, getCustomerDeliveryPin);
