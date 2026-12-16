@@ -55,7 +55,7 @@ export const getVendorDashboard = async (req, res) => {
     const totalSales = activeOrders.reduce((acc, curr) => acc + getOrderAmt(curr), 0);
     const todayRevenue = activeTodayOrders.reduce((acc, curr) => acc + getOrderAmt(curr), 0);
 
-    const newOrders = allOrders.filter(o => ['placed', 'pending', 'pending_payment'].includes(o.status)).length;
+    const newOrders = allOrders.filter(o => ['placed', 'pending'].includes(o.status) && (!o.paymentDetails || isOrderPaymentSettled(o.paymentDetails))).length;
     const preparingOrders = allOrders.filter(o => ['preparing', 'confirmed', 'ready', 'ready_for_pickup', 'picked_up'].includes(o.status)).length;
     const completedOrders = allOrders.filter(o => o.status === 'delivered').length;
     const cancelledOrders = allOrders.filter(o => ['cancelled', 'declined'].includes(o.status)).length;
