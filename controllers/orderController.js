@@ -21,11 +21,11 @@ const stripe = process.env.STRIPE_SECRET_KEY && !process.env.STRIPE_SECRET_KEY.i
   ? new Stripe(process.env.STRIPE_SECRET_KEY)
   : null;
 
-const razorpay = process.env.RAZORPAY_KEY_ID && !process.env.RAZORPAY_KEY_ID.includes('mock')
-  ? new Razorpay({
-      key_id: process.env.RAZORPAY_KEY_ID.trim(),
-      key_secret: process.env.RAZORPAY_KEY_SECRET.trim()
-    })
+const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim();
+const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+const razorpay = razorpayKeyId && razorpayKeySecret &&
+  !razorpayKeyId.includes('mock') && !razorpayKeyId.includes('your_') && !razorpayKeySecret.includes('your_')
+  ? new Razorpay({ key_id: razorpayKeyId, key_secret: razorpayKeySecret })
   : null;
 
 // @desc    Create Razorpay Intent (without saving DB order)
@@ -40,6 +40,12 @@ export const createRazorpayIntent = async (req, res) => {
     const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim();
     const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
     const hasLiveRazorpay = razorpayKeyId && razorpayKeySecret && !razorpayKeyId.includes('your_') && !razorpayKeySecret.includes('your_') && razorpay;
+    if (!hasLiveRazorpay) {
+      return res.status(503).json({
+        code: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
+        message: 'Razorpay test credentials are not configured on the server.'
+      });
+    }
 
     // Prevent CastError for mock data
     if (!mongoose.Types.ObjectId.isValid(storeId)) {
@@ -104,8 +110,9 @@ export const createRazorpayIntent = async (req, res) => {
         key: process.env.RAZORPAY_KEY_ID.trim()
       });
     } else {
-      return res.status(200).json({
-        mockOrderId: `mock_rzp_${Date.now()}`
+      return res.status(503).json({
+        code: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
+        message: 'Razorpay test credentials are not configured on the server.'
       });
     }
   } catch (error) {
