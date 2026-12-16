@@ -1276,6 +1276,8 @@ export const verifyPayment = async (req, res) => {
         ).catch(() => {});
         await order.populate('deliveryPartner', 'name phone avatar');
         await order.populate('user', 'name phone email avatar');
+        await order.populate('store', 'name bannerImage distance address');
+        await order.populate('items.product', 'name price image isVeg');
         await notifyCustomer({
           userId: order.user?._id || order.user,
           title: 'Payment Confirmed',
@@ -1283,6 +1285,14 @@ export const verifyPayment = async (req, res) => {
           type: 'order',
           orderId: order._id
         });
+        if (global.io && order.store?._id) {
+          const verifiedOrder = order.toObject();
+          verifiedOrder.orderNumber = verifiedOrder.orderNumber || `ZEL-${String(order._id).slice(-4).toUpperCase()}`;
+          verifiedOrder.totalAmount = verifiedOrder.totalAmount || verifiedOrder.billDetails?.grandTotal || 0;
+          verifiedOrder.customerName = verifiedOrder.customerName || verifiedOrder.user?.name || 'Customer';
+          verifiedOrder.customerPhone = verifiedOrder.customerPhone || verifiedOrder.user?.phone || '';
+          global.io.to(`store_${order.store._id}`).emit('newOrderReceived', verifiedOrder);
+        }
         return res.status(200).json({ message: "Payment verified successfully", order });
       } else {
         return res.status(404).json({ message: "Order not found" });
