@@ -55,29 +55,29 @@ export const createRazorpayIntent = async (req, res) => {
     let productStoreId = null;
     for (const item of items) {
       const productId = item.productId || item.product || item.id || item._id;
-      const productItem = mongoose.Types.ObjectId.isValid(productId)
-        ? await Product.findById(productId)
-        : null;
-      if (productItem) {
-        subtotal += productItem.price * item.quantity;
-        if (!productStoreId && productItem.store) productStoreId = productItem.store.toString();
-      } else {
-        const quantity = Number(item.quantity);
-        const price = Number(item.price);
-        if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(price) || price < 0) {
-          return res.status(400).json({ message: 'Invalid item in payment request.' });
-        }
-        subtotal += price * quantity;
+      if (!mongoose.Types.ObjectId.isValid(productId)) {
+        return res.status(400).json({ message: 'One or more cart items are no longer available. Remove them and choose items from the live catalog.' });
       }
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return res.status(400).json({ message: 'Invalid item quantity.' });
+      }
+      const productItem = await Product.findById(productId).select('price store name');
+      if (!productItem || !productItem.store) {
+        return res.status(400).json({ message: 'A cart item is unavailable from a delivery store. Refresh the catalog and try again.' });
+      }
+      const itemStoreId = productItem.store.toString();
+      if (productStoreId && productStoreId !== itemStoreId) {
+        return res.status(400).json({ message: 'Your cart contains items from different stores. Place separate orders for each store.' });
+      }
+      productStoreId = itemStoreId;
+      subtotal += Number(productItem.price) * quantity;
     }
 
     // Match the order creation path: prefer the real product store, then a valid
     // requested store, then the configured store. Never invent a store ID here.
-    let store = null;
-    if (productStoreId) store = await Store.findById(productStoreId);
-    if (!store && mongoose.Types.ObjectId.isValid(storeId)) store = await Store.findById(storeId);
-    if (!store) store = await Store.findOne({ status: 'approved' }) || await Store.findOne({});
-    if (!store) return res.status(400).json({ message: 'No delivery store is available for this order.' });
+    const store = productStoreId ? await Store.findById(productStoreId) : null;
+    if (!store) return res.status(400).json({ message: 'The selected product store is unavailable. Refresh the catalog and try again.' });
     storeId = store._id.toString();
 
     let discount = 0;
@@ -165,30 +165,39 @@ export const createOrder = async (req, res) => {
     // 1. Resolve actual store from product items if storeId is missing, invalid or fallback
     let resolvedStoreId = null;
     for (const item of items) {
-      if (mongoose.Types.ObjectId.isValid(item.productId)) {
-        const productDoc = await Product.findById(item.productId);
-        if (productDoc && productDoc.store) {
-          resolvedStoreId = productDoc.store.toString();
-          break;
-        }
+      const productId = item.productId || item.product || item.id || item._id;
+      if (!mongoose.Types.ObjectId.isValid(productId)) {
+        return res.status(400).json({ message: 'One or more cart items are no longer available. Refresh the live catalog and try again.' });
       }
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return res.status(400).json({ message: 'Invalid item quantity.' });
+      }
+      const productDoc = await Product.findById(productId).select('store');
+      if (!productDoc?.store) {
+        return res.status(400).json({ message: 'A cart item is unavailable from a delivery store. Refresh the catalog and try again.' });
+      }
+      const itemStoreId = productDoc.store.toString();
+      if (resolvedStoreId && resolvedStoreId !== itemStoreId) {
+        return res.status(400).json({ message: 'Your cart contains items from different stores. Place separate orders for each store.' });
+      }
+      resolvedStoreId = itemStoreId;
     }
 
     if (resolvedStoreId && mongoose.Types.ObjectId.isValid(resolvedStoreId)) {
+      for (const item of items) {
+        const productId = item.productId || item.product || item.id || item._id;
+        if (!mongoose.Types.ObjectId.isValid(productId)) {
+          return res.status(400).json({ message: 'One or more cart items are no longer available. Refresh the live catalog and try again.' });
+        }
+        const productDoc = await Product.findById(productId).select('store');
+        if (!productDoc?.store || productDoc.store.toString() !== resolvedStoreId) {
+          return res.status(400).json({ message: 'Your cart contains unavailable items or items from different stores. Refresh the catalog and try again.' });
+        }
+      }
       storeId = resolvedStoreId;
-    } else if (mongoose.Types.ObjectId.isValid(storeId)) {
-      const exists = await Store.findById(storeId);
-      if (!exists) {
-        const fallback = await Store.findOne({ status: 'approved' }) || await Store.findOne({});
-        if (fallback) storeId = fallback._id.toString();
-      }
     } else {
-      const fallback = await Store.findOne({ status: 'approved' }) || await Store.findOne({});
-      if (fallback) {
-        storeId = fallback._id.toString();
-      } else {
-        storeId = new mongoose.Types.ObjectId().toString();
-      }
+      return res.status(400).json({ message: 'Could not identify the store for these cart items. Refresh the live catalog and try again.' });
     }
 
     // 1. Calculate subtotals and pull product item details
@@ -197,8 +206,9 @@ export const createOrder = async (req, res) => {
 
     for (const item of items) {
       let productItem = null;
-      if (item.productId && mongoose.Types.ObjectId.isValid(item.productId)) {
-        productItem = await Product.findById(item.productId);
+      const productId = item.productId || item.product || item.id || item._id;
+      if (mongoose.Types.ObjectId.isValid(productId)) {
+        productItem = await Product.findById(productId);
       }
       
       if (productItem) {
