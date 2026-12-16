@@ -743,7 +743,20 @@ export const getAssignedOrders = async (req, res) => {
         orderNumber: obj.orderNumber || `ZEL-${(obj._id || '').toString().slice(-4).toUpperCase()}`,
         totalAmount: obj.totalAmount || obj.billDetails?.grandTotal || 0,
         customerAvatar: isAssignedToThisRider ? (obj.user?.avatar || '') : '',
-        store: obj.store ? { _id: obj.store._id, name: obj.store.name, address: obj.store.address || obj.store.deliveryAddress } : undefined
+        store: obj.store ? {
+          _id: obj.store._id,
+          name: obj.store.name,
+          address: obj.store.address || obj.store.deliveryAddress,
+          deliveryAddress: typeof (obj.store.address || obj.store.deliveryAddress) === 'string'
+            ? (obj.store.address || obj.store.deliveryAddress)
+            : [
+                (obj.store.address || obj.store.deliveryAddress)?.street,
+                (obj.store.address || obj.store.deliveryAddress)?.city,
+                (obj.store.address || obj.store.deliveryAddress)?.state,
+                (obj.store.address || obj.store.deliveryAddress)?.zipCode
+              ].filter(Boolean).join(', '),
+          coordinates: obj.store.coordinates
+        } : undefined
       };
     });
 
