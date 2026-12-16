@@ -47,20 +47,38 @@ export const createRazorpayIntent = async (req, res) => {
       });
     }
 
-    // Prevent CastError for mock data
-    if (!mongoose.Types.ObjectId.isValid(storeId)) {
-      storeId = new mongoose.Types.ObjectId().toString();
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'No items in payment request.' });
     }
-    
+
     let subtotal = 0;
+    let productStoreId = null;
     for (const item of items) {
-      if (!mongoose.Types.ObjectId.isValid(item.productId)) {
-        subtotal += (item.price || 300) * item.quantity;
-        continue;
+      const productId = item.productId || item.product || item.id || item._id;
+      const productItem = mongoose.Types.ObjectId.isValid(productId)
+        ? await Product.findById(productId)
+        : null;
+      if (productItem) {
+        subtotal += productItem.price * item.quantity;
+        if (!productStoreId && productItem.store) productStoreId = productItem.store.toString();
+      } else {
+        const quantity = Number(item.quantity);
+        const price = Number(item.price);
+        if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(price) || price < 0) {
+          return res.status(400).json({ message: 'Invalid item in payment request.' });
+        }
+        subtotal += price * quantity;
       }
-      const productItem = await Product.findById(item.productId);
-      if (productItem) subtotal += productItem.price * item.quantity;
     }
+
+    // Match the order creation path: prefer the real product store, then a valid
+    // requested store, then the configured store. Never invent a store ID here.
+    let store = null;
+    if (productStoreId) store = await Store.findById(productStoreId);
+    if (!store && mongoose.Types.ObjectId.isValid(storeId)) store = await Store.findById(storeId);
+    if (!store) store = await Store.findOne({ status: 'approved' }) || await Store.findOne({});
+    if (!store) return res.status(400).json({ message: 'No delivery store is available for this order.' });
+    storeId = store._id.toString();
 
     let discount = 0;
     if (couponCode) {
@@ -74,11 +92,7 @@ export const createRazorpayIntent = async (req, res) => {
       }
     }
 
-    let distance = 20;
-    if (mongoose.Types.ObjectId.isValid(storeId)) {
-      const store = await Store.findById(storeId);
-      if (store) distance = store.distance || 2;
-    }
+    const distance = store.distance || 2;
     const deliveryFee = subtotal >= 500 ? 0 : 40;
     const codCharge = paymentMethod === 'cod' ? 15 : 0;
     const extraDistanceSurcharge = distance > 5 ? Math.ceil(distance - 5) * 4.75 : 0;
