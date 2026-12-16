@@ -655,7 +655,15 @@ export const getAllOrders = async (req, res) => {
       .populate('user', 'name email phone avatar')
       .populate('deliveryPartner', 'name phone avatar')
       .sort({ createdAt: -1 });
-    res.json(orders);
+    const assignments = await DeliveryAssignment.find({ orderId: { $in: orders.map((order) => order._id) } })
+      .select('orderId deliveryPartnerId assignmentStatus assignedAt acceptedAt arrivedAt pickupOtpVerification.isVerified pickupOtpVerification.verifiedAt pickupOtpVerification.verifiedBy pickedUpAt deliveredAt failureReason issueReported handoverNotes estimatedDeliveryTime')
+      .populate('deliveryPartnerId', 'name phone avatar')
+      .lean();
+    const assignmentByOrderId = new Map(assignments.map((assignment) => [String(assignment.orderId), assignment]));
+    res.json(orders.map((order) => ({
+      ...order.toObject(),
+      deliveryAssignment: assignmentByOrderId.get(String(order._id)) || null
+    })));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
