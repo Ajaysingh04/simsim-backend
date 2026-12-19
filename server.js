@@ -1,6 +1,8 @@
 import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
+import { verifyToken } from '@clerk/clerk-sdk-node';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import passport from 'passport';
@@ -13,6 +15,7 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '.env') });
 dotenv.config(); // fallback root env
 import connectDB from './config/db.js';
+import User from './models/User.js';
 import configurePassport from './config/passport.js';
 import socketHandler from './utils/socketHandler.js';
 
@@ -41,9 +44,6 @@ import { errorHandler, notFound } from './middleware/errorMiddleware.js';
 // Initialize env loads
 dotenv.config();
 
-// Connect Database
-connectDB();
-
 // Initialize passport Oauth settings
 configurePassport();
 
@@ -56,6 +56,8 @@ const allowedOrigins = [
   'https://quickcommerce.appsica.com',
   'https://quick-commerce-nu.vercel.app',
   'http://localhost',
+  'https://localhost',
+  'https://127.0.0.1',
   'capacitor://localhost',
   'ionic://localhost',
   'http://localhost:5173',
@@ -68,6 +70,7 @@ const isOriginAllowed = (origin) => {
   if (!origin) return true;
   if (allowedOrigins.includes(origin)) return true;
   if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) return true;
+  if (origin.startsWith('https://localhost:') || origin.startsWith('https://127.0.0.1:')) return true;
   if (origin.includes('vercel.app')) return true;
   if (origin.includes('appsica.com')) return true;
   return false;
@@ -76,9 +79,36 @@ const isOriginAllowed = (origin) => {
 // Setup Socket.io
 const io = new Server(server, {
   cors: {
-    origin: true,
+    origin: (origin, callback) => callback(null, isOriginAllowed(origin)),
     methods: ['GET', 'POST'],
     credentials: true
+  }
+});
+
+io.use(async (socket, next) => {
+  const authToken = socket.handshake.auth?.token ||
+    socket.handshake.headers.authorization?.replace(/^Bearer\s+/i, '');
+  if (!authToken) return next();
+
+  try {
+    let user = null;
+    if (process.env.CLERK_SECRET_KEY) {
+      try {
+        const clerkUser = await verifyToken(authToken, { secretKey: process.env.CLERK_SECRET_KEY });
+        user = await User.findOne({ clerkId: clerkUser.sub }).select('-password');
+      } catch {
+        // Fall through to the project's local JWT authentication.
+      }
+    }
+    if (!user) {
+      const decoded = jwt.verify(authToken, process.env.JWT_ACCESS_SECRET);
+      user = await User.findById(decoded.id).select('-password');
+    }
+    if (!user) return next(new Error('Authentication failed'));
+    socket.data.user = user;
+    next();
+  } catch {
+    next(new Error('Authentication failed'));
   }
 });
 
@@ -88,7 +118,7 @@ socketHandler(io);
 
 // Middleware
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => callback(null, isOriginAllowed(origin)),
   credentials: true
 }));
 app.use(express.json({ limit: '50mb' }));
@@ -122,7 +152,7 @@ app.use('/api/wallet', walletRoutes);
 
 // Base Route
 app.get('/', (req, res) => {
-  res.send('SimSim 10-Minute Grocery Delivery Platform Backend API is running...');
+  res.send('ZELZI 10-Minute Grocery Delivery Platform Backend API is running...');
 });
 
 // Catch NotFound & Exceptions
@@ -131,6 +161,11 @@ app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-});
+const startServer = async () => {
+  await connectDB();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+  });
+};
+
+startServer();
